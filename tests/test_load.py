@@ -84,6 +84,32 @@ class LoadTest(unittest.TestCase):
         self.assertNotIn("warnings", codegraph.cmd_find(self.db, self.ns(query="/a", kind="Endpoint")))
         self.assertEqual(codegraph.cmd_callers(self.db, self.ns(ref=A))["warnings"], [])
 
+    def test_type_name_beats_its_constructors(self):
+        t = {"id": "java:type:p.Visit", "kind": "Class", "name": "Visit", "fqn": "p.Visit"}
+        ctors = [{"id": f"java:method:p.Visit#<init>({a})", "kind": "Constructor", "name": "Visit", "fqn": "p.Visit#<init>"}
+                 for a in ("", "int")]
+        self.load("java-javac", [t] + ctors, [])
+        self.assertEqual(codegraph.resolve(self.db, "Visit"), ("java:type:p.Visit", None))
+        # the constructors stay reachable by id
+        self.assertEqual(codegraph.resolve(self.db, ctors[1]["id"])[0], ctors[1]["id"])
+        # a second Visit type (with its constructor) is a real ambiguity
+        self.load("java-javac", [t] + ctors + [
+            {"id": "java:type:q.Visit", "kind": "Class", "name": "Visit", "fqn": "q.Visit"},
+            {"id": "java:method:q.Visit#<init>()", "kind": "Constructor", "name": "Visit", "fqn": "q.Visit#<init>"}], [])
+        node, err = codegraph.resolve(self.db, "Visit")
+        self.assertIsNone(node)
+        self.assertEqual(err["error"], "ambiguous")
+
+    def test_find_symbol_endpoint_handler(self):
+        self.load("java-javac", [A, B], [])
+        self.load("spring", [{"id": EP, "kind": "Endpoint", "name": "GET /a"}],
+                  [{"from": EP, "to": A, "kind": "HANDLED_BY"}, {"from": EP, "to": B, "kind": "INVOKES"}])
+        [ep] = codegraph.cmd_find(self.db, self.ns(query="/a", kind="Endpoint"))["results"]
+        self.assertEqual(ep["handler"], A)
+        self.assertNotIn("handlers", ep)
+        [method] = codegraph.cmd_find(self.db, self.ns(query=A))["results"]
+        self.assertNotIn("handler", method)
+
     def test_migrates_v1_database(self):
         path = os.path.join(self.dir.name, "v1.db")
         old = sqlite3.connect(path)

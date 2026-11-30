@@ -13,5 +13,8 @@
    "expect": ["java:method:demo.App#formalOnly(java.lang.String)"]},
   {"id": "impls", "question": "What can greeter.greet in App.run dispatch to?",
    "tool": "callees", "args": {"ref": "App#run"},
-   "expect": ["java:method:demo.Greeter#greet(java.lang.String)", "java:method:demo.App#log(java.lang.String)"]}
+   "expect": ["java:method:demo.Greeter#greet(java.lang.String)", "java:method:demo.App#log(java.lang.String)"]},
+  {"id": "type-not-ctor", "question": "Who uses FormalGreeter? (the name also matches its implicit constructor)",
+   "tool": "callers", "args": {"ref": "FormalGreeter"}, "exact": true,
+   "expect": ["java:method:demo.App#run(java.util.List)", "java:method:demo.App#formalOnly(java.lang.String)"]}
 ]

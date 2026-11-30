@@ -191,6 +191,11 @@ def resolve(db, ref):
                                                   or r["id"].endswith(ref))]
         if exact:
             best = exact
+    # a class name also matches its constructors (same name): the type is what was meant
+    types = [r for r in best if r["kind"] in TYPE_KINDS]
+    if len(types) == 1 and all(r["kind"] == "Constructor" and r["fqn"] == types[0]["fqn"] + "#<init>"
+                               for r in best if r is not types[0]):
+        best = types
     if len(best) == 1:
         return best[0]["id"], None
     return None, {"error": "ambiguous" if best else "not found", "query": ref,
@@ -292,8 +297,18 @@ def unresolved_matches(db, mid):
 
 def cmd_find(db, a):
     rows = search(db, a.query, a.kind, a.include_external)
-    res = {"query": a.query, "total": len(rows), "truncated": len(rows) > a.limit,
-           "results": [summary(r) for r in rows[:a.limit]]}
+    results = []
+    for r in rows[:a.limit]:
+        d = summary(r)
+        if r["kind"] == "Endpoint":
+            handlers = [e[0] for e in db.execute(
+                "SELECT to_id FROM edges WHERE from_id=? AND kind='HANDLED_BY' ORDER BY to_id", (r["id"],))]
+            if handlers:
+                d["handler"] = handlers[0]
+            if len(handlers) > 1:  # e.g. GET /a/{x} and GET /a/{y} normalise to the same endpoint
+                d["handlers"] = handlers
+        results.append(d)
+    res = {"query": a.query, "total": len(rows), "truncated": len(rows) > a.limit, "results": results}
     if is_endpoint_query(a.query, a.kind) or any(r["kind"] == "Endpoint" for r in rows):
         warnings = spring_warnings(db)
         if warnings:

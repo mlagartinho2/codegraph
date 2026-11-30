@@ -3,7 +3,7 @@
     "type": "function",
     "function": {
       "name": "find_symbol",
-      "description": "Find classes, interfaces, methods, fields and HTTP endpoints in the indexed code by name. Use this first to get a symbol's id. Results are ranked: exact name, then prefix, then substring. For endpoints use kind 'Endpoint' or a query like '/owners'; if 'warnings' is present, endpoints may be missing (incomplete classpath): say so.",
+      "description": "Find classes, interfaces, methods, fields and HTTP endpoints in the indexed code by name. Use this first to get a symbol's id. Results are ranked: exact name, then prefix, then substring. For endpoints use kind 'Endpoint' or a query like '/owners'; an endpoint's 'handler' is the id of the controller method that serves it. If 'warnings' is present, endpoints may be missing (incomplete classpath): say so.",
       "parameters": {
         "type": "object",
         "properties": {

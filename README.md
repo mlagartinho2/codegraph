@@ -76,7 +76,10 @@ Two behaviours worth knowing:
   and records the warning in the Spring run. `stats` shows it, and `find-symbol` endpoint queries
   (`--kind Endpoint`, `/path` or `GET /path`) and `callers` results include it in `warnings`.
 - **Ambiguous names.** If `Class#method` matches several overloads, the command returns the
-  candidates with their ids instead of guessing.
+  candidates with their ids instead of guessing. A bare class name that also matches the class's own
+  constructors resolves to the class (`source Visit`).
+- **Endpoint handlers.** `find-symbol` results for endpoints include `handler`, the id of the controller
+  method that serves them (`HANDLED_BY`), so there is no need to match endpoints to methods by line.
 
 ## Benchmark
 
@@ -89,7 +92,9 @@ python3 codegraph.py bench bench/my-service.json --pretty
 Each case names a tool, its arguments and the node ids you expect; `"exact": true` also fails on
 unexpected results. See `bench/petclinic.json` and `tests/fixture/bench.json` for examples.
 
-Current results: Spring PetClinic 17/17 (indexed with its Maven classpath: 0 compiler errors, 0 unresolved calls), fixture 5/5.
+`python3 -m unittest discover tests` indexes `tests/fixture` and scores `tests/fixture/bench.json` too.
+
+Current results: Spring PetClinic 17/17 (indexed with its Maven classpath: 0 compiler errors, 0 unresolved calls), fixture 6/6.
 
 ## Known limitations
 
