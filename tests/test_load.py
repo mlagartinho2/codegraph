@@ -25,15 +25,22 @@ class LoadTest(unittest.TestCase):
         self.db.close()
         self.dir.cleanup()
 
-    def load(self, extractor, nodes, edges):
+    def load(self, extractor, nodes, edges, meta=None):
+        """nodes: ids (Methods) or node dicts; edges: (from, to) CALLS pairs or edge dicts."""
         path = os.path.join(self.dir.name, extractor + ".jsonl")
         with open(path, "w") as f:
-            f.write(json.dumps({"type": "meta", "repo": "r", "extractor": extractor}) + "\n")
+            f.write(json.dumps({"type": "meta", "repo": "r", "extractor": extractor, **(meta or {})}) + "\n")
             for n in nodes:
-                f.write(json.dumps({"type": "node", "id": n, "kind": "Method", "name": n}) + "\n")
-            for fr, to in edges:
-                f.write(json.dumps({"type": "edge", "from": fr, "to": to, "kind": "CALLS"}) + "\n")
-        codegraph.cmd_load(self.db, argparse.Namespace(file=path, root=None))
+                n = n if isinstance(n, dict) else {"id": n, "kind": "Method", "name": n}
+                f.write(json.dumps({"type": "node", **n}) + "\n")
+            for e in edges:
+                e = e if isinstance(e, dict) else {"from": e[0], "to": e[1], "kind": "CALLS"}
+                f.write(json.dumps({"type": "edge", **e}) + "\n")
+        return codegraph.cmd_load(self.db, argparse.Namespace(file=path, root=None))
+
+    @staticmethod
+    def ns(**kw):
+        return argparse.Namespace(**({"depth": 1, "limit": 50, "include_external": False, "kind": None} | kw))
 
     def ids(self, external):
         return {r[0] for r in self.db.execute("SELECT id FROM nodes WHERE external=?", (external,))}
@@ -55,6 +62,27 @@ class LoadTest(unittest.TestCase):
         self.load("spring", [EP], [(EP, A)])
         self.load("java-javac", [B], [])
         self.assertIn(A, self.ids(1))
+
+    def test_spring_warnings_reach_stats_and_queries(self):
+        warning = "Spring annotations do not resolve (...) but 3 file(s) import org.springframework.stereotype.*"
+        self.load("java-javac", [A, B], [(A, B)])
+        res = self.load("spring", [], [], meta={"endpoints": 0, "warnings": [warning]})
+        self.assertEqual(res["warnings"], [warning])
+        runs = {r["extractor"]: r for r in codegraph.cmd_stats(self.db, None)["runs"]}
+        self.assertEqual(runs["spring"]["warnings"], [warning])
+        self.assertEqual(runs["java-javac"]["warnings"], [])
+        expected = ["spring pass for repo r: " + warning]
+        for query, kind in (("owners", "Endpoint"), ("/owners", None), ("GET /owners", None)):
+            self.assertEqual(codegraph.cmd_find(self.db, self.ns(query=query, kind=kind)).get("warnings"), expected, query)
+        self.assertNotIn("warnings", codegraph.cmd_find(self.db, self.ns(query="b")))  # not an endpoint query
+        # callers can list endpoints, so they carry the warning for the target's repo
+        self.assertEqual(codegraph.cmd_callers(self.db, self.ns(ref=B))["warnings"], expected)
+
+    def test_no_spring_warnings_when_clean(self):
+        self.load("java-javac", [A, B], [(A, B)])
+        self.load("spring", [{"id": EP, "kind": "Endpoint", "name": "GET /a"}], [(EP, A)], meta={"warnings": []})
+        self.assertNotIn("warnings", codegraph.cmd_find(self.db, self.ns(query="/a", kind="Endpoint")))
+        self.assertEqual(codegraph.cmd_callers(self.db, self.ns(ref=A))["warnings"], [])
 
     def test_migrates_v1_database(self):
         path = os.path.join(self.dir.name, "v1.db")

@@ -49,6 +49,8 @@ public class GraphExtractor {
     final Map<Element, String> declaredVarTypes = new HashMap<>(); // variable -> guessed fqn of its type
     final Map<String, Set<String>> modelAdds = new HashMap<>(); // method id -> model attribute names it adds ("?" = unknown)
     int unresolvedCalls = 0;
+    // files importing org.springframework.web.bind.annotation.* / org.springframework.stereotype.*, by package
+    final Map<String, Integer> springImports = new TreeMap<>();
 
     public static void main(String[] args) throws Exception {
         GraphExtractor x = new GraphExtractor();
@@ -111,6 +113,7 @@ public class GraphExtractor {
         // Pass 1: IDs for declared methods and types of declared variables, so call sites in
         // other files get the same IDs even when parameter types are missing from the classpath.
         for (CompilationUnitTree cu : units) new Scanner(cu).prepass();
+        for (CompilationUnitTree cu : units) countSpringImports(cu);
         // Pass 2: nodes and edges.
         for (CompilationUnitTree cu : units) {
             new Scanner(cu).scan(cu, null);
@@ -282,13 +285,49 @@ public class GraphExtractor {
                     "line", n.get("line"), "evidence", "resolved",
                     "props", map("idType", types.erasure(args.get(1)).toString())));
         }
+        List<String> warnings = springWarnings(out.size());
         try (Writer w = Files.newBufferedWriter(springOut, StandardCharsets.UTF_8)) {
             write(w, map("type", "meta", "repo", repo, "commit", gitCommit(), "root", root.toString(),
-                    "extractor", "spring", "version", VERSION, "endpoints", out.size(), "repositories", repositories));
+                    "extractor", "spring", "version", VERSION, "endpoints", out.size(), "repositories", repositories,
+                    "springImports", springImports, "warnings", warnings));
             for (var n : out.values()) write(w, n);
             for (var e : handled.values()) write(w, e);
         }
         System.err.printf("spring: %d endpoints, %d repositories -> %s%n", out.size(), repositories, springOut);
+        for (String warning : warnings) System.err.println("warning: spring: " + warning);
+    }
+
+    static final Map<String, String> SPRING_IMPORT_PACKAGES = Map.of(
+            "org.springframework.web.bind.annotation", REQUEST_MAPPING,
+            "org.springframework.stereotype", CONTROLLER);
+
+    /** Counts, per package, the files that import from org.springframework.web.bind.annotation or .stereotype. */
+    void countSpringImports(CompilationUnitTree cu) {
+        Set<String> found = new TreeSet<>();
+        for (ImportTree imp : cu.getImports()) {
+            if (imp.isStatic()) continue;
+            String q = imp.getQualifiedIdentifier().toString();
+            for (String pkg : SPRING_IMPORT_PACKAGES.keySet()) if (q.startsWith(pkg + ".")) found.add(pkg);
+        }
+        for (String pkg : found) springImports.merge(pkg, 1, Integer::sum);
+    }
+
+    /** Signs that the Spring pass missed endpoints: the code imports Spring's web or stereotype annotations,
+     *  but they do not resolve (incomplete classpath) or no endpoint was found. */
+    List<String> springWarnings(int endpoints) {
+        List<String> warnings = new ArrayList<>();
+        if (springImports.isEmpty()) return warnings;
+        String importers = springImports.entrySet().stream().map(e -> e.getValue() + " file(s) import " + e.getKey() + ".*")
+                .collect(Collectors.joining(", "));
+        List<String> missing = springImports.keySet().stream().map(SPRING_IMPORT_PACKAGES::get)
+                .filter(fqn -> elements.getTypeElement(fqn) == null).sorted().toList();
+        if (!missing.isEmpty())
+            warnings.add("Spring annotations do not resolve (" + String.join(", ", missing) + " not on the classpath) but "
+                    + importers + "; endpoints are missing. Index with the project's full classpath (scripts/index-maven.sh)");
+        else if (endpoints == 0)
+            warnings.add("0 endpoints found although " + importers + "; endpoints may be missing because of an incomplete"
+                    + " classpath (or the project has no request mappings)");
+        return warnings;
     }
 
     /** resolved: a binder with this name is created before the handler; heuristic: only after it, when a view

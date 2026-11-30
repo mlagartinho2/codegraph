@@ -69,6 +69,13 @@ what `javac` evaluated (constants included). It needs the Spring jars on the cla
 |---|---|---|
 | Endpoint | `spring:endpoint:<HTTP method> <path, variables as {}>` | `spring:endpoint:GET /owners/{}/pets/new` |
 
+Its `meta` record adds `endpoints` and `repositories` (counts), `springImports` (per package, the number of
+files importing from `org.springframework.web.bind.annotation` or `org.springframework.stereotype`) and
+`warnings`: a list of strings, non-empty when that code is imported but the annotations do not resolve
+(incomplete classpath) or no endpoint was found. The extractor also prints them on stderr as
+`warning: spring: …`; `stats` lists them per run, and `find-symbol` endpoint queries and `callers` results
+repeat them so an agent knows endpoints may be missing.
+
 `props.httpMethod` and `props.path` (the full path with variable names, class prefix included).
 The method is `ANY` when the mapping does not restrict it. One node per path × method of a mapping.
 

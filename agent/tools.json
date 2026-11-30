@@ -3,12 +3,12 @@
     "type": "function",
     "function": {
       "name": "find_symbol",
-      "description": "Find classes, interfaces, methods and fields in the indexed code by name. Use this first to get a symbol's id. Results are ranked: exact name, then prefix, then substring.",
+      "description": "Find classes, interfaces, methods, fields and HTTP endpoints in the indexed code by name. Use this first to get a symbol's id. Results are ranked: exact name, then prefix, then substring. For endpoints use kind 'Endpoint' or a query like '/owners'; if 'warnings' is present, endpoints may be missing (incomplete classpath): say so.",
       "parameters": {
         "type": "object",
         "properties": {
           "query": {"type": "string", "description": "Name or part of a name, e.g. 'OwnerController' or 'findById'"},
-          "kind": {"type": "string", "enum": ["Class", "Interface", "Enum", "Record", "Method", "Constructor", "Field"]},
+          "kind": {"type": "string", "enum": ["Class", "Interface", "Enum", "Record", "Method", "Constructor", "Field", "Endpoint"]},
           "limit": {"type": "integer", "default": 20}
         },
         "required": ["query"]

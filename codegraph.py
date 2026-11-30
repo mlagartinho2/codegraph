@@ -127,7 +127,8 @@ def cmd_load(db, a):
     return {"loaded": repo, "extractor": ext, "commit": meta.get("commit"), "root": root,
             "nodes": len(nodes), "edges": len(edges),
             "externalStubs": len(missing), "files": len(files),
-            "compilerErrors": meta.get("compilerErrors"), "unresolvedCalls": meta.get("unresolvedCalls")}
+            "compilerErrors": meta.get("compilerErrors"), "unresolvedCalls": meta.get("unresolvedCalls"),
+            "warnings": meta.get("warnings") or []}
 
 
 def stub(node_id):
@@ -194,6 +195,25 @@ def resolve(db, ref):
         return best[0]["id"], None
     return None, {"error": "ambiguous" if best else "not found", "query": ref,
                   "candidates": [summary(r) for r in best[:15]]}
+
+
+HTTP_VERBS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "ANY")
+
+
+def spring_warnings(db, repos=None):
+    """Warnings the Spring pass recorded in its meta record (e.g. annotations that did not resolve), for the
+    given repos (all when None), prefixed with the repo so an agent knows whose endpoints may be missing."""
+    res = []
+    for r in db.execute("SELECT repo, meta FROM runs WHERE extractor='spring' ORDER BY repo"):
+        if repos is None or r["repo"] in repos:
+            res += [f"spring pass for repo {r['repo']}: {w}" for w in json.loads(r["meta"] or "{}").get("warnings") or []]
+    return res
+
+
+def is_endpoint_query(q, kind):
+    """find-symbol asks for endpoints: --kind Endpoint, a path, or 'VERB /path'."""
+    q = q.strip()
+    return (kind or "").lower() == "endpoint" or q.startswith("/") or q.split(" ", 1)[0].upper() in HTTP_VERBS and " /" in q
 
 
 def edge_dict(e, node, via="direct"):
@@ -272,8 +292,13 @@ def unresolved_matches(db, mid):
 
 def cmd_find(db, a):
     rows = search(db, a.query, a.kind, a.include_external)
-    return {"query": a.query, "total": len(rows), "truncated": len(rows) > a.limit,
-            "results": [summary(r) for r in rows[:a.limit]]}
+    res = {"query": a.query, "total": len(rows), "truncated": len(rows) > a.limit,
+           "results": [summary(r) for r in rows[:a.limit]]}
+    if is_endpoint_query(a.query, a.kind) or any(r["kind"] == "Endpoint" for r in rows):
+        warnings = spring_warnings(db)
+        if warnings:
+            res["warnings"] = warnings
+    return res
 
 
 TYPE_KINDS = ("Class", "Interface", "Enum", "Record", "Annotation", "Type")
@@ -336,6 +361,9 @@ def cmd_callers(db, a):
     if unknown_total:
         warnings.append(f"{unknown_total} unresolved call(s) to a method with this name have an unknown receiver "
                         "type and are not listed; results may be incomplete (index with the full classpath)")
+    # callers can include HTTP endpoints; say so when the Spring pass of an involved repo may have missed some
+    rows = [node_row(db, i) for i in {start} | {d["node"]["id"] for d in results}]
+    warnings += spring_warnings(db, {r["repo"] for r in rows if r})
     return {"target": summary(node_row(db, start)), "depth": a.depth, "returned": len(results),
             "truncated": truncated, "results": results, "warnings": warnings}
 
@@ -421,7 +449,8 @@ def cmd_stats(db, a):
     runs = [dict(r) | {"meta": json.loads(r["meta"])} for r in db.execute("SELECT * FROM runs")]
     return {
         "runs": [{k: r[k] for k in ("repo", "extractor", "commit_sha", "root", "loaded_at")} |
-                 {"compilerErrors": r["meta"].get("compilerErrors"), "unresolvedCalls": r["meta"].get("unresolvedCalls")}
+                 {"compilerErrors": r["meta"].get("compilerErrors"), "unresolvedCalls": r["meta"].get("unresolvedCalls"),
+                  "warnings": r["meta"].get("warnings") or []}
                  for r in runs],
         "nodes": {r[0]: r[1] for r in db.execute(
             "SELECT kind || CASE WHEN external THEN ' (external)' ELSE '' END, count(*) FROM nodes GROUP BY 1 ORDER BY 2 DESC")},

@@ -71,6 +71,10 @@ Two behaviours worth knowing:
   `@ModelAttribute` methods, which run before every handler of their controller, and `@InitBinder`
   methods where a matching data binder is created), so
   `callers OwnerRepository --depth 2` reaches the endpoints that use a repository.
+- **Missing endpoints.** If the code imports Spring's web or stereotype annotations but the Spring pass
+  finds no endpoint, or the annotations don't resolve (incomplete classpath), the extractor warns on stderr
+  and records the warning in the Spring run. `stats` shows it, and `find-symbol` endpoint queries
+  (`--kind Endpoint`, `/path` or `GET /path`) and `callers` results include it in `warnings`.
 - **Ambiguous names.** If `Class#method` matches several overloads, the command returns the
   candidates with their ids instead of guessing.
 
