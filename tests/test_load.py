@@ -40,7 +40,7 @@ class LoadTest(unittest.TestCase):
 
     @staticmethod
     def ns(**kw):
-        return argparse.Namespace(**({"depth": 1, "limit": 50, "include_external": False, "kind": None} | kw))
+        return argparse.Namespace(**({"depth": 1, "limit": 50, "include_external": False, "kind": None, "repo": None} | kw))
 
     def ids(self, external):
         return {r[0] for r in self.db.execute("SELECT id FROM nodes WHERE external=?", (external,))}

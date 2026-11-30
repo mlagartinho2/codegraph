@@ -3,18 +3,19 @@
     "type": "function",
     "function": {
       "name": "find_symbol",
-      "description": "Find classes, interfaces, methods, fields and HTTP endpoints in the indexed code by name. Use this first to get a symbol's id. Results are ranked: exact name, then prefix, then substring. For endpoints use kind 'Endpoint' or a query like '/owners'; an endpoint's 'handler' is the id of the controller method that serves it. If 'warnings' is present, endpoints may be missing (incomplete classpath): say so.",
+      "description": "Find classes, interfaces, methods, fields and HTTP endpoints in the indexed code by name. Use this first to get a symbol's id. Results are ranked: exact name, then prefix, then substring. For endpoints use kind 'Endpoint' or a query like '/owners'; an endpoint's 'handler' is the id of the controller method that serves it. If 'warnings' is present, endpoints may be missing (incomplete classpath): say so. Each result names its 'repo'; the same id listed for two repos means both define it.",
       "parameters": {
         "type": "object",
         "properties": {
           "query": {"type": "string", "description": "Name or part of a name, e.g. 'OwnerController' or 'findById'"},
           "kind": {"type": "string", "enum": ["Class", "Interface", "Enum", "Record", "Method", "Constructor", "Field", "Endpoint"]},
-          "limit": {"type": "integer", "default": 20}
+          "limit": {"type": "integer", "default": 20},
+          "repo": {"type": "string", "description": "Only symbols defined in this repo (when several repos are indexed)"}
         },
         "required": ["query"]
       }
     },
-    "x-cli": "codegraph.py find-symbol {query} [--kind {kind}] [--limit {limit}]"
+    "x-cli": "codegraph.py find-symbol {query} [--kind {kind}] [--limit {limit}] [--repo {repo}]"
   },
   {
     "type": "function",
@@ -26,12 +27,13 @@
         "properties": {
           "ref": {"type": "string", "description": "Node id from find_symbol, 'Class#method' when it is unambiguous, or a type"},
           "depth": {"type": "integer", "default": 1, "description": "1 = direct callers; 2+ walks further up the call chain"},
-          "limit": {"type": "integer", "default": 50}
+          "limit": {"type": "integer", "default": 50},
+          "repo": {"type": "string", "description": "Only calls recorded in this repo; the target itself may live in another repo"}
         },
         "required": ["ref"]
       }
     },
-    "x-cli": "codegraph.py callers {ref} [--depth {depth}] [--limit {limit}]"
+    "x-cli": "codegraph.py callers {ref} [--depth {depth}] [--limit {limit}] [--repo {repo}]"
   },
   {
     "type": "function",
@@ -43,12 +45,13 @@
         "properties": {
           "ref": {"type": "string"},
           "depth": {"type": "integer", "default": 1},
-          "limit": {"type": "integer", "default": 50}
+          "limit": {"type": "integer", "default": 50},
+          "repo": {"type": "string", "description": "Only calls recorded in this repo"}
         },
         "required": ["ref"]
       }
     },
-    "x-cli": "codegraph.py callees {ref} [--depth {depth}] [--limit {limit}]"
+    "x-cli": "codegraph.py callees {ref} [--depth {depth}] [--limit {limit}] [--repo {repo}]"
   },
   {
     "type": "function",
@@ -59,12 +62,13 @@
         "type": "object",
         "properties": {
           "ref": {"type": "string"},
-          "context": {"type": "integer", "default": 0, "description": "Extra lines before and after"}
+          "context": {"type": "integer", "default": 0, "description": "Extra lines before and after"},
+          "repo": {"type": "string", "description": "Which repo's definition to show, when several repos define the symbol"}
         },
         "required": ["ref"]
       }
     },
-    "x-cli": "codegraph.py source {ref} [--context {context}]"
+    "x-cli": "codegraph.py source {ref} [--context {context}] [--repo {repo}]"
   },
   {
     "type": "function",
@@ -75,11 +79,12 @@
         "type": "object",
         "properties": {
           "ref": {"type": "string"},
-          "limit": {"type": "integer", "default": 20, "description": "Max items listed per relationship kind"}
+          "limit": {"type": "integer", "default": 20, "description": "Max items listed per relationship kind"},
+          "repo": {"type": "string", "description": "Which repo's definition and edges to show, when several repos define the symbol"}
         },
         "required": ["ref"]
       }
     },
-    "x-cli": "codegraph.py node {ref} [--limit {limit}]"
+    "x-cli": "codegraph.py node {ref} [--limit {limit}] [--repo {repo}]"
   }
 ]

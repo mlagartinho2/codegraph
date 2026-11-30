@@ -20,13 +20,28 @@ only what the same extractor previously loaded for that repo, so a framework pac
 without wiping the Java graph and the other way round. A pack must therefore only define nodes in its
 own ID namespace (`spring:…`); edges from or to `java:…` nodes are fine.
 
-Edges may point at nodes that no record defines (library classes, unresolved calls, or nodes another
-extractor has since removed); the loader creates **external stub nodes** for them.
+Edges may point at nodes that no record defines (library classes, another repo's code, unresolved calls,
+or nodes another extractor has since removed); the loader creates **external stub nodes** for them, in the
+repo whose edges need them (extractor `loader`, recomputed on every load of that repo).
 
 ## Node IDs
 
 IDs must be stable across re-indexing, so they are built from names and signatures, never from
 line numbers or database keys.
+
+IDs never contain the repo name: a call from service A to a library class must get the same ID as that
+class's node when the library repo is indexed too. So several repos can hold the same ID (a stub in the
+caller's repo, a real node in the library's, or two repos that each define `com.acme.Config`). The database
+keys nodes by **(repo, id)** and edges carry the repo that recorded them. Query tools merge the graph by ID:
+
+- a real (non-external) node wins over stubs with the same ID, whatever the load order, so a stub never
+  hides the definition in another repo;
+- when several repos define the same non-external ID, `find-symbol` lists each definition with its `repo`,
+  and `callers`, `callees`, `source` and `node` return the preferred one, all of them in `definitions`, and a
+  warning (packages are exempt: repos sharing a package is normal). `stats` counts such IDs in
+  `duplicateDefinitions`;
+- `--repo` limits `find-symbol` to symbols defined in that repo and `callers`/`callees` to calls recorded
+  in it (the target may live in any repo); for `source` and `node` it picks which definition to show.
 
 | Kind | ID pattern | Example |
 |---|---|---|

@@ -28,6 +28,7 @@ python3 codegraph.py callers 'OrderService#cancel' --depth 2 --pretty
 python3 codegraph.py callees 'OrderController#cancelOrder' --pretty
 python3 codegraph.py source  'OrderService#cancel'
 python3 codegraph.py node    'Order#status' --pretty     # who READS / WRITES the field
+python3 codegraph.py callers 'LibClient#send' --repo my-service   # only calls made in one repo
 ```
 
 Run `mvn compile` first if the project generates sources (MapStruct, OpenAPI, JAXB), so
@@ -75,6 +76,11 @@ Two behaviours worth knowing:
   finds no endpoint, or the annotations don't resolve (incomplete classpath), the extractor warns on stderr
   and records the warning in the Spring run. `stats` shows it, and `find-symbol` endpoint queries
   (`--kind Endpoint`, `/path` or `GET /path`) and `callers` results include it in `warnings`.
+- **Several repos.** Index each repo under its own name into the same database. Node IDs carry no repo
+  name, so a call from one service into a library resolves to the library's node once that repo is
+  indexed too. Every result names its `repo`. If two repos define the same class, `find-symbol` lists
+  both, other commands add `definitions` and a warning, and `--repo` (on `find-symbol`, `callers`,
+  `callees`, `source` and `node`) narrows the query to one repo.
 - **Ambiguous names.** If `Class#method` matches several overloads, the command returns the
   candidates with their ids instead of guessing. A bare class name that also matches the class's own
   constructors resolves to the class (`source Visit`).

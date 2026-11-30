@@ -25,18 +25,25 @@ CREATE TABLE IF NOT EXISTS runs  (repo TEXT, commit_sha TEXT, root TEXT, extract
                                   loaded_at TEXT DEFAULT CURRENT_TIMESTAMP, meta JSON,
                                   PRIMARY KEY (repo, extractor));
 """
+# Node ids carry no repo name (a call from one repo to a library class must match that class's node when the
+# library is indexed too), so the same id can exist in several repos: the key is (repo, id).
 # extractor is the last column so databases migrated with ALTER TABLE ADD COLUMN match new ones
-SCHEMA = RUNS + """
-CREATE TABLE IF NOT EXISTS files (repo TEXT, path TEXT, sha256 TEXT, extractor TEXT, PRIMARY KEY (repo, path));
-CREATE TABLE IF NOT EXISTS nodes (id TEXT PRIMARY KEY, repo TEXT, kind TEXT, name TEXT, fqn TEXT,
+NODES = """
+CREATE TABLE IF NOT EXISTS nodes (id TEXT, repo TEXT, kind TEXT, name TEXT, fqn TEXT,
                                   file TEXT, line INT, end_line INT, framework TEXT,
-                                  external INT DEFAULT 0, props JSON, extractor TEXT);
+                                  external INT DEFAULT 0, props JSON, extractor TEXT, PRIMARY KEY (repo, id));
+"""
+SCHEMA = RUNS + NODES + """
+CREATE TABLE IF NOT EXISTS files (repo TEXT, path TEXT, sha256 TEXT, extractor TEXT, PRIMARY KEY (repo, path));
 CREATE TABLE IF NOT EXISTS edges (repo TEXT, from_id TEXT, to_id TEXT, kind TEXT, file TEXT, line INT,
                                   evidence TEXT, props JSON, extractor TEXT);
 CREATE INDEX IF NOT EXISTS edges_from ON edges(from_id, kind);
 CREATE INDEX IF NOT EXISTS edges_to   ON edges(to_id, kind);
 CREATE INDEX IF NOT EXISTS nodes_name ON nodes(name COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS nodes_id   ON nodes(id);
 """
+# extractor name of the stub nodes the loader creates for edge ends no record defines
+STUB = "loader"
 
 PREFIX_KIND = {"java:type:": "Type", "java:method:": "Method", "java:field:": "Field",
                "java:package:": "Package", "java:unresolved:": "Unresolved"}
@@ -51,18 +58,29 @@ def connect(path):
 
 
 def migrate(db):
-    """Databases from before per-extractor loading: tag every row with its repo's extractor."""
-    cols = {r[1] for r in db.execute("PRAGMA table_info(nodes)")}
-    if not cols or "extractor" in cols:
+    cols = {r[1]: r[5] for r in db.execute("PRAGMA table_info(nodes)")}  # name -> position in the primary key
+    if not cols:
         return
-    with db:
-        for t in ("nodes", "edges", "files"):
-            db.execute(f"ALTER TABLE {t} ADD COLUMN extractor TEXT")
-            db.execute(f"UPDATE {t} SET extractor=(SELECT extractor FROM runs WHERE runs.repo={t}.repo)")
-        db.execute("ALTER TABLE runs RENAME TO runs_v1")
-        db.execute(RUNS)
-        db.execute("INSERT INTO runs SELECT * FROM runs_v1")
-        db.execute("DROP TABLE runs_v1")
+    if "extractor" not in cols:
+        # from before per-extractor loading: tag every row with its repo's extractor
+        with db:
+            for t in ("nodes", "edges", "files"):
+                db.execute(f"ALTER TABLE {t} ADD COLUMN extractor TEXT")
+                db.execute(f"UPDATE {t} SET extractor=(SELECT extractor FROM runs WHERE runs.repo={t}.repo)")
+            db.execute("ALTER TABLE runs RENAME TO runs_v1")
+            db.execute(RUNS)
+            db.execute("INSERT INTO runs SELECT * FROM runs_v1")
+            db.execute("DROP TABLE runs_v1")
+    if cols.get("repo") == 0:
+        # from before multi-repo ids: nodes keyed by id alone
+        with db:
+            db.execute("ALTER TABLE nodes RENAME TO nodes_v2")
+            db.execute("DROP INDEX IF EXISTS nodes_name")
+            db.execute(NODES)
+            db.execute("INSERT INTO nodes(id, repo, kind, name, fqn, file, line, end_line, framework, external, props,"
+                       " extractor) SELECT id, repo, kind, name, fqn, file, line, end_line, framework, external, props,"
+                       " extractor FROM nodes_v2")
+            db.execute("DROP TABLE nodes_v2")
 
 
 def out(obj, pretty):
@@ -102,6 +120,7 @@ def cmd_load(db, a):
         # only this extractor's data: a framework pack reloads without wiping the Java graph
         for t in ("nodes", "edges", "files"):
             db.execute(f"DELETE FROM {t} WHERE repo=? AND extractor=?", (repo, ext))
+        db.execute("DELETE FROM nodes WHERE repo=? AND extractor=?", (repo, STUB))  # recomputed below
         db.execute("INSERT OR REPLACE INTO runs(repo, commit_sha, root, extractor, meta) VALUES (?,?,?,?,?)",
                    (repo, meta.get("commit"), root, ext, json.dumps(meta)))
         db.executemany("INSERT OR REPLACE INTO files VALUES (?,?,?,?)",
@@ -116,13 +135,15 @@ def cmd_load(db, a):
             "INSERT INTO edges VALUES (?,?,?,?,?,?,?,?,?)",
             [(repo, e["from"], e["to"], e["kind"], e.get("file"), e.get("line"), e.get("evidence", "resolved"),
               json.dumps(e.get("props") or {}), ext) for e in edges])
-        # stub nodes for every edge end defined nowhere (library code, or a node another load just removed)
+        # stub nodes for every end of this repo's edges that the repo does not define (library code, another
+        # repo's code, or a node another extractor's reload just removed). Stubs stay in their repo: lookups
+        # prefer a real node with the same id in any repo, so they never hide it, whatever the load order.
         missing = [r[0] for r in db.execute(
-            "SELECT e FROM (SELECT from_id AS e FROM edges UNION SELECT to_id FROM edges)"
-            " WHERE e NOT IN (SELECT id FROM nodes)")]
+            "SELECT e FROM (SELECT from_id AS e FROM edges WHERE repo=:r UNION SELECT to_id FROM edges WHERE repo=:r)"
+            " WHERE e NOT IN (SELECT id FROM nodes WHERE repo=:r)", {"r": repo})]
         db.executemany(
             "INSERT INTO nodes(id, repo, kind, name, fqn, external, props, extractor) VALUES (?,?,?,?,?,1,'{}',?)",
-            [(i, repo, *stub(i), ext) for i in missing])
+            [(i, repo, *stub(i), STUB) for i in missing])
 
     return {"loaded": repo, "extractor": ext, "commit": meta.get("commit"), "root": root,
             "nodes": len(nodes), "edges": len(edges),
@@ -146,15 +167,39 @@ def stub(node_id):
 # lookup helpers
 # --------------------------------------------------------------------------------------------
 
-def node_row(db, node_id):
-    return db.execute("SELECT * FROM nodes WHERE id=?", (node_id,)).fetchone()
+def node_row(db, node_id, repo=None):
+    """The node with this id. The same id can exist in several repos: a real definition wins over a stub, then
+    the one in `repo` (the --repo filter, or the repo of the edge that led here), then the first repo by name."""
+    return db.execute("SELECT * FROM nodes WHERE id=? ORDER BY external, repo IS NOT ?, repo",
+                      (node_id, repo)).fetchone()
+
+
+def definitions(db, node_id):
+    """Real (non-external) nodes with this id, one per repo that defines it."""
+    return db.execute("SELECT * FROM nodes WHERE id=? AND external=0 ORDER BY repo", (node_id,)).fetchall()
+
+
+def duplicate_warning(node_id, repos):
+    return (f"{node_id} is defined in {len(repos)} repos ({', '.join(repos)}); results merge their edges, "
+            "pass --repo to pick one")
+
+
+def target_info(db, node_id, repo=None):
+    """The node a command is about, plus every definition and a warning when several repos define its id.
+    Packages are skipped: repos sharing a package is normal."""
+    row, defs, extra = node_row(db, node_id, repo), definitions(db, node_id), {}
+    warnings = []
+    if len(defs) > 1 and row["kind"] != "Package":
+        extra["definitions"] = [summary(r) for r in defs]
+        warnings.append(duplicate_warning(node_id, [r["repo"] for r in defs]))
+    return row, extra, warnings
 
 
 def summary(row):
     if row is None:
         return None
     props = json.loads(row["props"] or "{}")
-    s = {"id": row["id"], "kind": row["kind"], "name": row["name"]}
+    s = {"id": row["id"], "kind": row["kind"], "name": row["name"], "repo": row["repo"]}
     if row["file"]:
         s["file"], s["line"] = row["file"], row["line"]
     if props.get("signature"):
@@ -164,23 +209,36 @@ def summary(row):
     return s
 
 
-def search(db, q, kind=None, include_external=False, limit=20):
-    """Ranked: exact name, name prefix, name contains, fqn contains."""
+def search(db, q, kind=None, include_external=False, repo=None):
+    """Ranked: exact name, name prefix, name contains, fqn contains. One row per (repo, id), except that stubs
+    are dropped when a real node has the same id, and repeated stubs of one id are listed once."""
     ql = q.lower()
     where = "" if include_external else " AND external=0"
     if kind:
         where += " AND kind = :kind"
+    if repo:
+        where += " AND repo = :repo"
     rows = db.execute(
         "SELECT *, CASE WHEN lower(name)=:q THEN 0 WHEN lower(name) LIKE :q || '%' THEN 1"
         " WHEN lower(name) LIKE '%' || :q || '%' THEN 2 ELSE 3 END AS rank"
         " FROM nodes WHERE (lower(name) LIKE '%' || :q || '%' OR lower(fqn) LIKE '%' || :q || '%')" + where +
-        " ORDER BY rank, kind, fqn",
-        {"q": ql, "kind": kind}).fetchall()
-    return rows
+        " ORDER BY rank, kind, fqn, external, repo",
+        {"q": ql, "kind": kind, "repo": repo}).fetchall()
+    real = {r["id"] for r in rows if not r["external"]}
+    seen_stub = set()
+    res = []
+    for r in rows:
+        if r["external"]:
+            if r["id"] in real or r["id"] in seen_stub:
+                continue
+            seen_stub.add(r["id"])
+        res.append(r)
+    return res
 
 
-def resolve(db, ref):
-    """Accepts a node id, or a name/fqn that matches exactly one project symbol."""
+def resolve(db, ref, repo=None):
+    """Accepts a node id, or a name/fqn that matches exactly one project symbol (one id: several repos may define
+    it). When a name matches several symbols and `repo` is given, the ones in that repo are tried alone."""
     if node_row(db, ref):
         return ref, None
     rows = search(db, ref.split("(")[0])
@@ -193,10 +251,13 @@ def resolve(db, ref):
             best = exact
     # a class name also matches its constructors (same name): the type is what was meant
     types = [r for r in best if r["kind"] in TYPE_KINDS]
-    if len(types) == 1 and all(r["kind"] == "Constructor" and r["fqn"] == types[0]["fqn"] + "#<init>"
-                               for r in best if r is not types[0]):
+    if len({r["id"] for r in types}) == 1 and all(
+            r["kind"] in TYPE_KINDS or r["kind"] == "Constructor" and r["fqn"] == types[0]["fqn"] + "#<init>"
+            for r in best):
         best = types
-    if len(best) == 1:
+    if repo and len({r["id"] for r in best}) > 1 and len({r["id"] for r in best if r["repo"] == repo}) == 1:
+        best = [r for r in best if r["repo"] == repo]
+    if len({r["id"] for r in best}) == 1:
         return best[0]["id"], None
     return None, {"error": "ambiguous" if best else "not found", "query": ref,
                   "candidates": [summary(r) for r in best[:15]]}
@@ -278,7 +339,7 @@ def unresolved_matches(db, mid):
     argc = len(params) if params is not None else None
     family = type_family(db, owner)
     hits, unknown_receiver = [], 0
-    for u in db.execute("SELECT id FROM nodes WHERE kind='Unresolved' AND name=?", (name,)):
+    for u in db.execute("SELECT DISTINCT id FROM nodes WHERE kind='Unresolved' AND name=?", (name,)):
         rest = u["id"][len("java:unresolved:"):]
         receiver, tail = rest.rsplit("#", 1)
         n_args = tail.split("/")[1]
@@ -296,32 +357,38 @@ def unresolved_matches(db, mid):
 # --------------------------------------------------------------------------------------------
 
 def cmd_find(db, a):
-    rows = search(db, a.query, a.kind, a.include_external)
-    results = []
+    rows = search(db, a.query, a.kind, a.include_external, a.repo)
+    results, warnings = [], []
     for r in rows[:a.limit]:
         d = summary(r)
         if r["kind"] == "Endpoint":
             handlers = [e[0] for e in db.execute(
-                "SELECT to_id FROM edges WHERE from_id=? AND kind='HANDLED_BY' ORDER BY to_id", (r["id"],))]
+                "SELECT to_id FROM edges WHERE from_id=? AND kind='HANDLED_BY' AND repo=? ORDER BY to_id",
+                (r["id"], r["repo"]))]
             if handlers:
                 d["handler"] = handlers[0]
             if len(handlers) > 1:  # e.g. GET /a/{x} and GET /a/{y} normalise to the same endpoint
                 d["handlers"] = handlers
         results.append(d)
     res = {"query": a.query, "total": len(rows), "truncated": len(rows) > a.limit, "results": results}
+    by_id = {}
+    for r in rows:
+        if not r["external"] and r["kind"] != "Package":
+            by_id.setdefault(r["id"], []).append(r["repo"])
+    warnings += [duplicate_warning(i, repos) for i, repos in by_id.items() if len(repos) > 1]
     if is_endpoint_query(a.query, a.kind) or any(r["kind"] == "Endpoint" for r in rows):
-        warnings = spring_warnings(db)
-        if warnings:
-            res["warnings"] = warnings
+        warnings += spring_warnings(db, [a.repo] if a.repo else None)
+    if warnings:
+        res["warnings"] = warnings
     return res
 
 
 TYPE_KINDS = ("Class", "Interface", "Enum", "Record", "Annotation", "Type")
 
 
-def type_callers(db, row, limit):
+def type_callers(db, row, limit, repo=None):
     """Methods outside a type that call it: its own methods, what they override, and inherited
-    methods called through it (CALLS props.receivers)."""
+    methods called through it (CALLS props.receivers). `repo`: only calls recorded in that repo."""
     members = {r[0] for r in db.execute("SELECT to_id FROM edges WHERE from_id=? AND kind='CONTAINS'", (row["id"],))}
     targets = {m: "direct" for m in members}
     for m in members:
@@ -329,25 +396,27 @@ def type_callers(db, row, limit):
             targets.setdefault(s, "dispatch")
     rows = db.execute(
         "SELECT * FROM edges e WHERE kind='CALLS' AND (to_id IN (SELECT value FROM json_each(?))"
-        " OR EXISTS (SELECT 1 FROM json_each(e.props, '$.receivers') WHERE value=?)) ORDER BY file, line",
-        (json.dumps(list(targets)), row["fqn"])).fetchall()
+        " OR EXISTS (SELECT 1 FROM json_each(e.props, '$.receivers') WHERE value=?)) AND (? IS NULL OR repo=?)"
+        " ORDER BY repo, file, line",
+        (json.dumps(list(targets)), row["fqn"], repo, repo)).fetchall()
     rows = [e for e in rows if e["from_id"] not in members]
     results = []
     for e in rows[:limit]:
-        d = edge_dict(e, node_row(db, e["from_id"]), targets.get(e["to_id"], "inherited"))
+        d = edge_dict(e, node_row(db, e["from_id"], e["repo"]), targets.get(e["to_id"], "inherited"))
         d["depth"], d["calls"] = 1, e["to_id"]
         results.append(d)
     return results, len(rows) > limit
 
 
 def cmd_callers(db, a):
-    start, err = resolve(db, a.ref)
+    start, err = resolve(db, a.ref, a.repo)
     if err:
         return err
-    results, warnings, seen = [], [], {start}
+    start_row, extra, warnings = target_info(db, start, a.repo)
+    results, seen = [], {start}
     queue, truncated, unknown_total = deque([(start, 1)]), False, 0
-    if node_row(db, start)["kind"] in TYPE_KINDS:
-        results, truncated = type_callers(db, node_row(db, start), a.limit)
+    if start_row["kind"] in TYPE_KINDS:
+        results, truncated = type_callers(db, start_row, a.limit, a.repo)
         level1 = list(dict.fromkeys(d["node"]["id"] for d in results))
         seen |= set(level1)
         queue = deque((c, 2) for c in level1 if a.depth > 1)
@@ -360,12 +429,12 @@ def cmd_callers(db, a):
         for tid, via in targets:
             # HANDLED_BY / INVOKES: the endpoint is the "caller" of its handler and @ModelAttribute methods
             for e in db.execute("SELECT * FROM edges WHERE to_id=? AND kind IN ('CALLS', 'HANDLED_BY', 'INVOKES')"
-                                " ORDER BY file, line", (tid,)):
+                                " AND (? IS NULL OR repo=?) ORDER BY repo, file, line", (tid, a.repo, a.repo)):
                 caller = e["from_id"]
                 if len(results) >= a.limit:
                     truncated = True
                     break
-                d = edge_dict(e, node_row(db, caller), via)
+                d = edge_dict(e, node_row(db, caller, e["repo"]), via)
                 d["depth"], d["calls"] = depth, tid
                 if via == "unresolved-match":
                     d["evidence"] = "heuristic"
@@ -377,24 +446,25 @@ def cmd_callers(db, a):
         warnings.append(f"{unknown_total} unresolved call(s) to a method with this name have an unknown receiver "
                         "type and are not listed; results may be incomplete (index with the full classpath)")
     # callers can include HTTP endpoints; say so when the Spring pass of an involved repo may have missed some
-    rows = [node_row(db, i) for i in {start} | {d["node"]["id"] for d in results}]
-    warnings += spring_warnings(db, {r["repo"] for r in rows if r})
-    return {"target": summary(node_row(db, start)), "depth": a.depth, "returned": len(results),
+    warnings += spring_warnings(db, {start_row["repo"]} | {d["node"]["repo"] for d in results if "repo" in d["node"]})
+    return {"target": summary(start_row), **extra, "depth": a.depth, "returned": len(results),
             "truncated": truncated, "results": results, "warnings": warnings}
 
 
 def cmd_callees(db, a):
-    start, err = resolve(db, a.ref)
+    start, err = resolve(db, a.ref, a.repo)
     if err:
         return err
+    source, extra, warnings = target_info(db, start, a.repo)
     results, seen, queue, truncated = [], {start}, deque([(start, 1)]), False
     while queue:
         src, depth = queue.popleft()
-        for e in db.execute("SELECT * FROM edges WHERE from_id=? AND kind='CALLS' ORDER BY line", (src,)):
+        for e in db.execute("SELECT * FROM edges WHERE from_id=? AND kind='CALLS' AND (? IS NULL OR repo=?)"
+                            " ORDER BY repo, line", (src, a.repo, a.repo)):
             if len(results) >= a.limit:
                 truncated = True
                 break
-            callee = node_row(db, e["to_id"])
+            callee = node_row(db, e["to_id"], e["repo"])
             d = edge_dict(e, callee)
             d["depth"], d["caller"] = depth, src
             impls = overriders_of(db, e["to_id"])
@@ -409,15 +479,18 @@ def cmd_callees(db, a):
                         queue.append((nxt, depth + 1))
     if not a.include_external:
         results = [r for r in results if not r["node"].get("external") or r["evidence"] == "heuristic"]
-    return {"source": summary(node_row(db, start)), "depth": a.depth, "returned": len(results),
-            "truncated": truncated, "results": results}
+    res = {"source": summary(source), **extra, "depth": a.depth, "returned": len(results),
+           "truncated": truncated, "results": results}
+    if warnings:
+        res["warnings"] = warnings
+    return res
 
 
 def cmd_source(db, a):
-    nid, err = resolve(db, a.ref)
+    nid, err = resolve(db, a.ref, a.repo)
     if err:
         return err
-    row = node_row(db, nid)
+    row, extra, warnings = target_info(db, nid, a.repo)
     if not row["file"]:
         return {"error": "no source: external or synthetic node", "node": summary(row)}
     run = db.execute("SELECT root FROM runs WHERE repo=?", (row["repo"],)).fetchone()
@@ -432,25 +505,34 @@ def cmd_source(db, a):
     truncated = end - start + 1 > a.max_lines
     if truncated:
         end = start + a.max_lines - 1
-    return {"node": summary(row), "file": row["file"], "startLine": start, "endLine": end, "truncated": truncated,
-            "code": "\n".join(f"{i:5d}  {lines[i - 1]}" for i in range(start, end + 1))}
+    res = {"node": summary(row), **extra, "file": row["file"], "startLine": start, "endLine": end,
+           "truncated": truncated, "code": "\n".join(f"{i:5d}  {lines[i - 1]}" for i in range(start, end + 1))}
+    if warnings:
+        res["warnings"] = warnings
+    return res
 
 
 def cmd_node(db, a):
-    nid, err = resolve(db, a.ref)
+    nid, err = resolve(db, a.ref, a.repo)
     if err:
         return err
-    row = node_row(db, nid)
+    row, extra, warnings = target_info(db, nid, a.repo)
     res = summary(row)
     res["props"] = json.loads(row["props"] or "{}")
     res["fqn"] = row["fqn"]
+    res.update(extra)
+    if warnings:
+        res["warnings"] = warnings
     for direction, col, other in (("out", "from_id", "to_id"), ("in", "to_id", "from_id")):
         groups = {}
-        for e in db.execute(f"SELECT * FROM edges WHERE {col}=? ORDER BY kind, line", (nid,)):
+        for e in db.execute(f"SELECT * FROM edges WHERE {col}=? AND (? IS NULL OR repo=?) ORDER BY kind, repo, line",
+                            (nid, a.repo, a.repo)):
             g = groups.setdefault(e["kind"], {"count": 0, "items": []})
             g["count"] += 1
             if len(g["items"]) < a.limit:
                 item = {"id": e[other], "evidence": e["evidence"]}
+                if e["repo"] != row["repo"]:
+                    item["repo"] = e["repo"]  # recorded by another repo (a caller there, or its copy of this id)
                 p = json.loads(e["props"] or "{}")
                 for k in ("args", "param", "role"):
                     if k in p:
@@ -471,6 +553,10 @@ def cmd_stats(db, a):
             "SELECT kind || CASE WHEN external THEN ' (external)' ELSE '' END, count(*) FROM nodes GROUP BY 1 ORDER BY 2 DESC")},
         "edges": {r[0]: r[1] for r in db.execute(
             "SELECT kind || ' ' || evidence, count(*) FROM edges GROUP BY 1 ORDER BY 2 DESC")},
+        # ids that several repos define (packages excluded): queries merge them and warn
+        "duplicateDefinitions": db.execute(
+            "SELECT count(*) FROM (SELECT id FROM nodes WHERE external=0 AND kind != 'Package'"
+            " GROUP BY id HAVING count(*) > 1)").fetchone()[0],
     }
 
 
@@ -483,7 +569,7 @@ def cmd_bench(db, a):
     report, passed = [], 0
     for c in cases:
         ns = argparse.Namespace(**({"depth": 1, "limit": 200, "include_external": True, "kind": None,
-                                    "query": None, "ref": None} | c.get("args", {})))
+                                    "query": None, "ref": None, "repo": None} | c.get("args", {})))
         res = tools[c["tool"]](db, ns)
         got = {r["node"]["id"] if "node" in r else r["id"] for r in res.get("results", [])}
         expect = set(c["expect"])
@@ -511,6 +597,7 @@ def main():
     s.add_argument("--kind", help="Class, Interface, Method, Field, ...")
     s.add_argument("--limit", type=int, default=20)
     s.add_argument("--include-external", action="store_true")
+    s.add_argument("--repo", help="only symbols defined in this repo")
     s.set_defaults(fn=cmd_find)
 
     for name, fn, helptext in (("callers", cmd_callers, "who calls this method, or uses this type (incl. dispatch, endpoints)"),
@@ -520,6 +607,7 @@ def main():
         s.add_argument("--depth", type=int, default=1)
         s.add_argument("--limit", type=int, default=50)
         s.add_argument("--include-external", action="store_true", help="callees: include resolved library calls")
+        s.add_argument("--repo", help="only calls recorded in this repo (the target itself may live in any repo)")
         s.set_defaults(fn=fn)
 
     s = sub.add_parser("source", help="source code of one symbol")
@@ -527,11 +615,13 @@ def main():
     s.add_argument("--context", type=int, default=0)
     s.add_argument("--max-lines", type=int, default=200)
     s.add_argument("--root")
+    s.add_argument("--repo", help="the repo whose definition to show, when several define the symbol")
     s.set_defaults(fn=cmd_source)
 
     s = sub.add_parser("node", help="one node with its incoming and outgoing edges")
     s.add_argument("ref")
     s.add_argument("--limit", type=int, default=20)
+    s.add_argument("--repo", help="the repo whose definition and edges to show")
     s.set_defaults(fn=cmd_node)
 
     s = sub.add_parser("stats", help="what is loaded")
