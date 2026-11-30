@@ -1,0 +1,17 @@
+[
+  {"id": "dispatch", "question": "Who may end up running CasualGreeter.greet? (only through the Greeter interface)",
+   "tool": "callers", "args": {"ref": "CasualGreeter#greet"}, "exact": true,
+   "expect": ["java:method:demo.App#run(java.util.List)"]},
+  {"id": "direct-and-dispatch", "question": "Who may run FormalGreeter.greet?",
+   "tool": "callers", "args": {"ref": "FormalGreeter#greet"}, "exact": true,
+   "expect": ["java:method:demo.App#run(java.util.List)", "java:method:demo.App#formalOnly(java.lang.String)"]},
+  {"id": "method-ref", "question": "Who calls App.log? (method reference)",
+   "tool": "callers", "args": {"ref": "App#log"}, "exact": true,
+   "expect": ["java:method:demo.App#run(java.util.List)"]},
+  {"id": "ctor", "question": "Who constructs FormalGreeter?",
+   "tool": "callers", "args": {"ref": "java:method:demo.FormalGreeter#<init>()"}, "exact": true,
+   "expect": ["java:method:demo.App#formalOnly(java.lang.String)"]},
+  {"id": "impls", "question": "What can greeter.greet in App.run dispatch to?",
+   "tool": "callees", "args": {"ref": "App#run"},
+   "expect": ["java:method:demo.Greeter#greet(java.lang.String)", "java:method:demo.App#log(java.lang.String)"]}
+]

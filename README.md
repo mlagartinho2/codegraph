@@ -1,0 +1,102 @@
+# codegraph
+
+Turns a code base into a queryable graph so an AI agent can answer structural questions
+(who calls this, what does it call, who writes this field) with tool calls instead of reading files.
+
+This is steps 1–4 of the build plan: the extractor contract, SQLite storage, the Java extractor
+and the first agent tools. Framework packs (Spring, React, Struts) come next and write into the
+same graph.
+
+**No third-party dependencies.** The Java extractor uses only the JDK's compiler API, so symbol
+resolution is exactly what `javac` sees. The store and the CLI use only the Python standard library.
+
+## Requirements
+
+- JDK 17+ (a JDK, not a JRE) and Maven for your projects
+- Python 3.9+
+
+## Quick start
+
+```bash
+# Index a Maven project (multi-module works too); writes ./codegraph.db
+scripts/index-maven.sh ~/IdeaProjects/my-service my-service
+
+python3 codegraph.py stats --pretty
+python3 codegraph.py find-symbol OrderService
+python3 codegraph.py find-symbol /orders --kind Endpoint   # HTTP endpoints (Spring pack)
+python3 codegraph.py callers 'OrderService#cancel' --depth 2 --pretty
+python3 codegraph.py callees 'OrderController#cancelOrder' --pretty
+python3 codegraph.py source  'OrderService#cancel'
+python3 codegraph.py node    'Order#status' --pretty     # who READS / WRITES the field
+```
+
+Run `mvn compile` first if the project generates sources (MapStruct, OpenAPI, JAXB), so
+`target/generated-sources` is indexed too.
+
+Without Maven (or to index any Java source tree):
+
+```bash
+java extractor-java/GraphExtractor.java --repo my-service --root ~/code/my-service \
+     --src src/main/java --cp-file classpath.txt --out my-service.jsonl --spring-out my-service.spring.jsonl
+python3 codegraph.py load my-service.jsonl
+python3 codegraph.py load my-service.spring.jsonl
+```
+
+## What the graph contains
+
+See [docs/CONTRACT.md](docs/CONTRACT.md) for the record format, ID rules and edge kinds.
+In short: packages, types, methods, constructors and fields, with `CONTAINS`, `EXTENDS`,
+`IMPLEMENTS`, `OVERRIDES`, `CALLS`, `READS`, `WRITES`, `HAS_TYPE`, `USES_TYPE` and `ANNOTATED_BY`
+edges. Annotation arguments are kept (`@GetMapping("/owners/{id}")`, `@Size(max = 50)`), which the
+Spring pack and the validation-rule analysis will build on.
+
+Every edge carries **evidence**: `resolved` when the compiler resolved it, `heuristic` when it was
+guessed (usually because a library was missing from the classpath). Query results also say when
+they are `truncated` and add `warnings` when they may be incomplete.
+
+## Using it from your agent
+
+`agent/tools.json` has OpenAI-compatible function definitions for `find_symbol`, `get_callers`,
+`get_callees`, `get_source` and `get_node`. Each entry's `x-cli` shows the command to run; every
+command prints JSON. Set `CODEGRAPH_DB` or pass `--db` to point at the database.
+
+Two behaviours worth knowing:
+
+- **Interface dispatch.** `callers` of an implementation also returns calls made through the
+  interface or superclass method (`"via": "dispatch"`). `callees` lists `possibleImplementations`
+  for interface calls.
+- **Types and endpoints.** `callers OwnerRepository` (a type) lists the methods outside it that use
+  it, including inherited methods called through it (`"via": "inherited"`, e.g. Spring Data's `save`).
+  `callers` of a controller method lists the HTTP endpoints that trigger it (including
+  `@ModelAttribute` methods, which run before every handler of their controller, and `@InitBinder`
+  methods where a matching data binder is created), so
+  `callers OwnerRepository --depth 2` reaches the endpoints that use a repository.
+- **Ambiguous names.** If `Class#method` matches several overloads, the command returns the
+  candidates with their ids instead of guessing.
+
+## Benchmark
+
+Write hand-checked questions and run them after every change:
+
+```bash
+python3 codegraph.py bench bench/my-service.json --pretty
+```
+
+Each case names a tool, its arguments and the node ids you expect; `"exact": true` also fails on
+unexpected results. See `bench/petclinic.json` and `tests/fixture/bench.json` for examples.
+
+Current results: Spring PetClinic 17/17 (indexed with its Maven classpath: 0 compiler errors, 0 unresolved calls), fixture 5/5.
+
+## Known limitations
+
+- **Without the classpath**, calls to inherited library methods (e.g. `JpaRepository.save`) and
+  chained calls on library types are recorded as heuristic `Unresolved` nodes. With the classpath
+  from `index-maven.sh` they resolve.
+- **Reflection, Spring injection and framework callbacks** are invisible to the call graph. The Spring
+  pack links HTTP endpoints to their controller methods (`HANDLED_BY`) and Spring Data repositories
+  to their entities (`MANAGES`), but an
+  `@Autowired` interface field is not yet linked to the bean that implements it.
+- **Lambdas and anonymous classes** are attributed to the enclosing method.
+- **Re-indexing** replaces everything one extractor wrote for a repo (other extractors' data, such as a
+  framework pack's, is kept); the `files` table stores hashes so incremental
+  indexing can be added later.

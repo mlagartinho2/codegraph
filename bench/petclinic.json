@@ -1,0 +1,127 @@
+[
+  {"id": "owner-findById", "question": "Who calls OwnerRepository.findById?",
+   "tool": "callers", "args": {"ref": "OwnerRepository#findById"}, "exact": true,
+   "expect": [
+     "java:method:org.springframework.samples.petclinic.owner.OwnerController#findOwner(java.lang.Integer)",
+     "java:method:org.springframework.samples.petclinic.owner.OwnerController#showOwner(int)",
+     "java:method:org.springframework.samples.petclinic.owner.PetController#findOwner(int)",
+     "java:method:org.springframework.samples.petclinic.owner.PetController#findPet(int,java.lang.Integer)",
+     "java:method:org.springframework.samples.petclinic.owner.VisitController#loadPetWithVisit(int,int,java.util.Map)"]},
+
+  {"id": "getPet-by-id", "question": "Who calls Owner.getPet(Integer)?",
+   "tool": "callers", "args": {"ref": "java:method:org.springframework.samples.petclinic.owner.Owner#getPet(java.lang.Integer)"}, "exact": true,
+   "expect": [
+     "java:method:org.springframework.samples.petclinic.owner.Owner#addVisit(java.lang.Integer,org.springframework.samples.petclinic.owner.Visit)",
+     "java:method:org.springframework.samples.petclinic.owner.PetController#findPet(int,java.lang.Integer)",
+     "java:method:org.springframework.samples.petclinic.owner.PetController#updatePetDetails(org.springframework.samples.petclinic.owner.Owner,org.springframework.samples.petclinic.owner.Pet)",
+     "java:method:org.springframework.samples.petclinic.owner.VisitController#loadPetWithVisit(int,int,java.util.Map)"]},
+
+  {"id": "getPet-overload", "question": "Who calls Owner.getPet(String, boolean)?",
+   "tool": "callers", "args": {"ref": "java:method:org.springframework.samples.petclinic.owner.Owner#getPet(java.lang.String,boolean)"}, "exact": true,
+   "expect": [
+     "java:method:org.springframework.samples.petclinic.owner.Owner#getPet(java.lang.String)",
+     "java:method:org.springframework.samples.petclinic.owner.PetController#processCreationForm(org.springframework.samples.petclinic.owner.Owner,org.springframework.samples.petclinic.owner.Pet,org.springframework.validation.BindingResult,org.springframework.web.servlet.mvc.support.RedirectAttributes)",
+     "java:method:org.springframework.samples.petclinic.owner.PetController#processUpdateForm(org.springframework.samples.petclinic.owner.Owner,org.springframework.samples.petclinic.owner.Pet,org.springframework.validation.BindingResult,org.springframework.web.servlet.mvc.support.RedirectAttributes)"]},
+
+  {"id": "pet-addVisit", "question": "Who calls Pet.addVisit?",
+   "tool": "callers", "args": {"ref": "Pet#addVisit"}, "exact": true,
+   "expect": [
+     "java:method:org.springframework.samples.petclinic.owner.Owner#addVisit(java.lang.Integer,org.springframework.samples.petclinic.owner.Visit)",
+     "java:method:org.springframework.samples.petclinic.owner.VisitController#loadPetWithVisit(int,int,java.util.Map)"]},
+
+  {"id": "owner-addVisit", "question": "Who calls Owner.addVisit?",
+   "tool": "callers", "args": {"ref": "Owner#addVisit"}, "exact": true,
+   "expect": [
+     "java:method:org.springframework.samples.petclinic.owner.VisitController#processNewVisitForm(org.springframework.samples.petclinic.owner.Owner,int,org.springframework.samples.petclinic.owner.Visit,org.springframework.validation.BindingResult,org.springframework.web.servlet.mvc.support.RedirectAttributes)"]},
+
+  {"id": "findPetTypes", "question": "Who calls PetTypeRepository.findPetTypes?",
+   "tool": "callers", "args": {"ref": "PetTypeRepository#findPetTypes"}, "exact": true,
+   "expect": [
+     "java:method:org.springframework.samples.petclinic.owner.PetController#populatePetTypes()",
+     "java:method:org.springframework.samples.petclinic.owner.PetTypeFormatter#parse(java.lang.String,java.util.Locale)"]},
+
+  {"id": "owner-save", "question": "Who calls OwnerRepository.save? (inherited from Spring Data's CrudRepository; needs the Maven classpath to resolve. PetController saves owners with saveAndFlush instead, see owner-repo-users)",
+   "tool": "callers", "args": {"ref": "java:method:org.springframework.data.repository.CrudRepository#save(java.lang.Object)"}, "exact": true,
+   "expect": [
+     "java:method:org.springframework.samples.petclinic.owner.OwnerController#processCreationForm(org.springframework.samples.petclinic.owner.Owner,org.springframework.validation.BindingResult,org.springframework.web.servlet.mvc.support.RedirectAttributes)",
+     "java:method:org.springframework.samples.petclinic.owner.OwnerController#processUpdateOwnerForm(org.springframework.samples.petclinic.owner.Owner,org.springframework.validation.BindingResult,int,org.springframework.web.servlet.mvc.support.RedirectAttributes)",
+     "java:method:org.springframework.samples.petclinic.owner.VisitController#processNewVisitForm(org.springframework.samples.petclinic.owner.Owner,int,org.springframework.samples.petclinic.owner.Visit,org.springframework.validation.BindingResult,org.springframework.web.servlet.mvc.support.RedirectAttributes)"]},
+
+  {"id": "vet-findAll-paged", "question": "Who calls the paged VetRepository.findAll?",
+   "tool": "callers", "args": {"ref": "java:method:org.springframework.samples.petclinic.vet.VetRepository#findAll(org.springframework.data.domain.Pageable)"}, "exact": true,
+   "expect": ["java:method:org.springframework.samples.petclinic.vet.VetController#findPaginated(int)"]},
+
+  {"id": "addVisit-callees", "question": "What does Owner.addVisit call in this project?",
+   "tool": "callees", "args": {"ref": "Owner#addVisit"},
+   "expect": [
+     "java:method:org.springframework.samples.petclinic.owner.Owner#getPet(java.lang.Integer)",
+     "java:method:org.springframework.samples.petclinic.owner.Pet#addVisit(org.springframework.samples.petclinic.owner.Visit)"]},
+
+  {"id": "find-controller", "question": "Where is OwnerController?",
+   "tool": "find-symbol", "args": {"query": "OwnerController", "kind": "Class"}, "exact": true,
+   "expect": ["java:type:org.springframework.samples.petclinic.owner.OwnerController"]},
+
+  {"id": "pet-endpoints", "question": "Which endpoints are under /pets/? (PetController adds its class-level /owners/{ownerId} prefix)",
+   "tool": "find-symbol", "args": {"query": "/pets/", "kind": "Endpoint"}, "exact": true,
+   "expect": [
+     "spring:endpoint:GET /owners/{}/pets/new",
+     "spring:endpoint:POST /owners/{}/pets/new",
+     "spring:endpoint:GET /owners/{}/pets/{}/edit",
+     "spring:endpoint:POST /owners/{}/pets/{}/edit",
+     "spring:endpoint:GET /owners/{}/pets/{}/visits/new",
+     "spring:endpoint:POST /owners/{}/pets/{}/visits/new"]},
+
+  {"id": "vet-endpoints", "question": "Which endpoints serve vets? (@GetMapping({ \"/vets\" }) uses the array form)",
+   "tool": "find-symbol", "args": {"query": "/vets", "kind": "Endpoint"}, "exact": true,
+   "expect": ["spring:endpoint:GET /vets", "spring:endpoint:GET /vets.html"]},
+
+  {"id": "owner-repo-users", "question": "Which methods use OwnerRepository, including inherited save/saveAndFlush? (11 call sites in OwnerController, PetController, VisitController)",
+   "tool": "callers", "args": {"ref": "java:type:org.springframework.samples.petclinic.owner.OwnerRepository"}, "exact": true,
+   "expect": [
+     "java:method:org.springframework.samples.petclinic.owner.OwnerController#findOwner(java.lang.Integer)",
+     "java:method:org.springframework.samples.petclinic.owner.OwnerController#processCreationForm(org.springframework.samples.petclinic.owner.Owner,org.springframework.validation.BindingResult,org.springframework.web.servlet.mvc.support.RedirectAttributes)",
+     "java:method:org.springframework.samples.petclinic.owner.OwnerController#findPaginatedForOwnersLastName(int,java.lang.String)",
+     "java:method:org.springframework.samples.petclinic.owner.OwnerController#processUpdateOwnerForm(org.springframework.samples.petclinic.owner.Owner,org.springframework.validation.BindingResult,int,org.springframework.web.servlet.mvc.support.RedirectAttributes)",
+     "java:method:org.springframework.samples.petclinic.owner.OwnerController#showOwner(int)",
+     "java:method:org.springframework.samples.petclinic.owner.PetController#findOwner(int)",
+     "java:method:org.springframework.samples.petclinic.owner.PetController#findPet(int,java.lang.Integer)",
+     "java:method:org.springframework.samples.petclinic.owner.PetController#processCreationForm(org.springframework.samples.petclinic.owner.Owner,org.springframework.samples.petclinic.owner.Pet,org.springframework.validation.BindingResult,org.springframework.web.servlet.mvc.support.RedirectAttributes)",
+     "java:method:org.springframework.samples.petclinic.owner.PetController#updatePetDetails(org.springframework.samples.petclinic.owner.Owner,org.springframework.samples.petclinic.owner.Pet)",
+     "java:method:org.springframework.samples.petclinic.owner.VisitController#loadPetWithVisit(int,int,java.util.Map)",
+     "java:method:org.springframework.samples.petclinic.owner.VisitController#processNewVisitForm(org.springframework.samples.petclinic.owner.Owner,int,org.springframework.samples.petclinic.owner.Visit,org.springframework.validation.BindingResult,org.springframework.web.servlet.mvc.support.RedirectAttributes)"]},
+
+  {"id": "owner-repo-depth2", "question": "Which endpoints and methods reach OwnerRepository two steps up? (GET .../visits/new only through the @ModelAttribute loader loadPetWithVisit)",
+   "tool": "callers", "args": {"ref": "java:type:org.springframework.samples.petclinic.owner.OwnerRepository", "depth": 2},
+   "expect": [
+     "spring:endpoint:POST /owners/new",
+     "spring:endpoint:POST /owners/{}/edit",
+     "spring:endpoint:GET /owners/{}",
+     "spring:endpoint:POST /owners/{}/pets/new",
+     "spring:endpoint:POST /owners/{}/pets/{}/visits/new",
+     "spring:endpoint:GET /owners/{}/pets/{}/visits/new",
+     "java:method:org.springframework.samples.petclinic.owner.OwnerController#processFindForm(int,org.springframework.samples.petclinic.owner.Owner,org.springframework.validation.BindingResult,org.springframework.ui.Model,org.springframework.web.servlet.mvc.support.RedirectAttributes)",
+     "java:method:org.springframework.samples.petclinic.owner.PetController#processUpdateForm(org.springframework.samples.petclinic.owner.Owner,org.springframework.samples.petclinic.owner.Pet,org.springframework.validation.BindingResult,org.springframework.web.servlet.mvc.support.RedirectAttributes)"]},
+
+  {"id": "model-attribute-endpoints", "question": "When does OwnerController.findOwner run? (@ModelAttribute: before every OwnerController handler)",
+   "tool": "callers", "args": {"ref": "java:method:org.springframework.samples.petclinic.owner.OwnerController#findOwner(java.lang.Integer)"}, "exact": true,
+   "expect": [
+     "spring:endpoint:GET /owners",
+     "spring:endpoint:GET /owners/find",
+     "spring:endpoint:GET /owners/new",
+     "spring:endpoint:POST /owners/new",
+     "spring:endpoint:GET /owners/{}",
+     "spring:endpoint:GET /owners/{}/edit",
+     "spring:endpoint:POST /owners/{}/edit"]},
+
+  {"id": "init-binder-endpoints", "question": "When may PetController.initPetBinder run? (@InitBinder(\"pet\"): the POSTs bind a Pet argument; the GETs only have pet in the model from findPet)",
+   "tool": "callers", "args": {"ref": "PetController#initPetBinder"}, "exact": true,
+   "expect": [
+     "spring:endpoint:GET /owners/{}/pets/new",
+     "spring:endpoint:POST /owners/{}/pets/new",
+     "spring:endpoint:GET /owners/{}/pets/{}/edit",
+     "spring:endpoint:POST /owners/{}/pets/{}/edit"]},
+
+  {"id": "handler-endpoint", "question": "What triggers OwnerController.processCreationForm? (@PostMapping(\"/owners/new\"))",
+   "tool": "callers", "args": {"ref": "java:method:org.springframework.samples.petclinic.owner.OwnerController#processCreationForm(org.springframework.samples.petclinic.owner.Owner,org.springframework.validation.BindingResult,org.springframework.web.servlet.mvc.support.RedirectAttributes)"}, "exact": true,
+   "expect": ["spring:endpoint:POST /owners/new"]}
+]

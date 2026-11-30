@@ -1,0 +1,4 @@
+*.db
+*.jsonl
+*.classpath.txt
+__pycache__/

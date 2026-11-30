@@ -1,0 +1,101 @@
+# Extractor contract (v1)
+
+Every extractor (Java, Spring, React, Struts, …) writes **JSON Lines**: one record per line.
+The loader (`codegraph.py load`) is the only thing that writes to the database, so extractors
+can be written in any language.
+
+## Record types
+
+```json
+{"type":"meta","repo":"petclinic","commit":"a1b2c3","extractor":"java-javac","version":"0.1", ...}
+{"type":"node","id":"java:method:com.acme.UserService#find(java.lang.Long)","kind":"Method","name":"find",
+ "file":"src/main/java/com/acme/UserService.java","line":42,"endLine":48,"framework":"java","props":{...}}
+{"type":"edge","from":"<node id>","to":"<node id>","kind":"CALLS","file":"...","line":31,
+ "evidence":"resolved","props":{"count":2,"lines":[31,40]}}
+{"type":"file","path":"src/main/java/com/acme/UserService.java","sha256":"..."}
+```
+
+The first record should be `meta`, and it must name the `repo` and the `extractor`. Loading replaces
+only what the same extractor previously loaded for that repo, so a framework pack can be reloaded
+without wiping the Java graph and the other way round. A pack must therefore only define nodes in its
+own ID namespace (`spring:…`); edges from or to `java:…` nodes are fine.
+
+Edges may point at nodes that no record defines (library classes, unresolved calls, or nodes another
+extractor has since removed); the loader creates **external stub nodes** for them.
+
+## Node IDs
+
+IDs must be stable across re-indexing, so they are built from names and signatures, never from
+line numbers or database keys.
+
+| Kind | ID pattern | Example |
+|---|---|---|
+| Package | `java:package:<name>` | `java:package:com.acme.user` |
+| Type | `java:type:<fqn>` | `java:type:com.acme.UserService` |
+| Method | `java:method:<fqn>#<name>(<erased param types>)` | `java:method:com.acme.UserService#find(java.lang.Long)` |
+| Constructor | `java:method:<fqn>#<init>(<params>)` | `java:method:com.acme.User#<init>()` |
+| Field | `java:field:<fqn>#<name>` | `java:field:com.acme.User#email` |
+| Unresolved call | `java:unresolved:<receiver fqn or ?>#<name>/<argc>` | `java:unresolved:com.acme.OwnerRepository#findById/1` |
+
+Type IDs with a `?` prefix in the name part (`java:type:?Foo`) were guessed from source text
+because the type could not be resolved.
+
+Future packs follow the same `<language-or-framework>:<kind>:<qualified name>` pattern, e.g.
+`spring:endpoint:GET /owners/{}`, `react:component:src/pages/Owner.tsx#OwnerPage`.
+
+## Edge kinds (Java core)
+
+| Kind | From → To | Meaning |
+|---|---|---|
+| `CONTAINS` | package → type, type → member | Structure |
+| `EXTENDS` | type → type | Superclass, or interface extending interface |
+| `IMPLEMENTS` | class → interface | |
+| `OVERRIDES` | method → method | Overrides or implements |
+| `CALLS` | method/field → method | Invocation, constructor call (`new`), method reference. `props.receivers`: static receiver types when they differ from the declaring type (`owners.save()` → `OwnerRepository`) |
+| `READS` / `WRITES` | method/field → field | Field access; compound assignment emits both |
+| `HAS_TYPE` | field → type | Declared field type, including generic arguments |
+| `USES_TYPE` | method → type | Parameter, return or local-variable type (`props.role`) |
+| `ANNOTATED_BY` | type/method/field → annotation type | `props.args` holds argument source text; `props.param` marks a parameter annotation |
+
+Repeated edges with the same `from`, `to` and `kind` are merged: `props.count` and up to five
+`props.lines`.
+
+## Spring pack (extractor `spring`)
+
+Written by `GraphExtractor.java --spring-out FILE` from the same compiler run, so annotation values are
+what `javac` evaluated (constants included). It needs the Spring jars on the classpath.
+
+| Kind | ID pattern | Example |
+|---|---|---|
+| Endpoint | `spring:endpoint:<HTTP method> <path, variables as {}>` | `spring:endpoint:GET /owners/{}/pets/new` |
+
+`props.httpMethod` and `props.path` (the full path with variable names, class prefix included).
+The method is `ANY` when the mapping does not restrict it. One node per path × method of a mapping.
+
+| Edge | From → To | Meaning |
+|---|---|---|
+| `HANDLED_BY` | endpoint → method | The concrete `@Controller` method that serves it; the mapping may be declared on an interface it implements |
+| `INVOKES` | endpoint → method | Spring runs the method for this endpoint besides its handler; `props.role`: `model-attribute` (a `@ModelAttribute` method of the controller or a superclass) or `init-binder` (an `@InitBinder` method, which Spring runs for every data binder it creates, or only for binders named in `props.attributes`). `resolved` when an argument of the handler or of a `@ModelAttribute` method creates a matching binder; `heuristic` when only a model entry does, since Spring creates those binders only when a view is rendered, or when a model name added in code is not a constant; no edge when nothing can create a matching binder. Model entries count from `@ModelAttribute` return values, the controller's `@SessionAttributes`, and `addAttribute`/`put`/`addObject` calls in the handler, those methods and anything they call |
+| `MANAGES` | repository type → entity type | A Spring Data repository (`extends JpaRepository<Owner, Integer>` or `@RepositoryDefinition`), `props.idType`. `@NoRepositoryBean` bases are skipped |
+
+Not covered yet: servlet context path, `${…}` placeholders (kept as written), handlers inherited
+from an abstract base controller, functional (`RouterFunction`) routes, `@ControllerAdvice` methods.
+
+`@InitBinder` limits, each with the direction it errs in:
+
+- **Redirects** (safe: extra link). A handler that redirects renders no view, so no binder is created for
+  its model entries, but the extractor cannot tell which return path is taken; those links stay `heuristic`.
+- **Library-type arguments** (can miss a link). An unannotated argument whose type comes from a library jar
+  is assumed to be resolved without a binder (as `Pageable` or `Principal` are). A form object from a
+  library jar would be missed; project types, including other modules of the same build, are handled.
+
+## Evidence
+
+| Value | Meaning |
+|---|---|
+| `resolved` | The compiler resolved the target symbol |
+| `heuristic` | Guessed from names or imports; verify before relying on it |
+| `dynamic-unknown` | A target exists at runtime but cannot be determined statically (reserved for packs) |
+
+Query tools add a `via` field when they infer extra results, e.g. `dispatch` for a call to an
+interface method that may run the implementation you asked about.

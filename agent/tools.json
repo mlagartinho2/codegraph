@@ -1,0 +1,85 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "find_symbol",
+      "description": "Find classes, interfaces, methods and fields in the indexed code by name. Use this first to get a symbol's id. Results are ranked: exact name, then prefix, then substring.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {"type": "string", "description": "Name or part of a name, e.g. 'OwnerController' or 'findById'"},
+          "kind": {"type": "string", "enum": ["Class", "Interface", "Enum", "Record", "Method", "Constructor", "Field"]},
+          "limit": {"type": "integer", "default": 20}
+        },
+        "required": ["query"]
+      }
+    },
+    "x-cli": "codegraph.py find-symbol {query} [--kind {kind}] [--limit {limit}]"
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "get_callers",
+      "description": "Who calls a method, or (given a type) which methods outside it use it, including inherited methods called through it (via='inherited', e.g. OwnerRepository.save). Includes calls through an interface or superclass method that may dispatch to it (via='dispatch'). For a controller method, the HTTP endpoint that triggers it is listed too (node kind 'Endpoint'). Each result has evidence: 'resolved' (compiler-verified) or 'heuristic' (guessed; check with get_source). If 'truncated' is true or 'warnings' is non-empty, the list may be incomplete: say so rather than concluding a change is safe.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "ref": {"type": "string", "description": "Node id from find_symbol, 'Class#method' when it is unambiguous, or a type"},
+          "depth": {"type": "integer", "default": 1, "description": "1 = direct callers; 2+ walks further up the call chain"},
+          "limit": {"type": "integer", "default": 50}
+        },
+        "required": ["ref"]
+      }
+    },
+    "x-cli": "codegraph.py callers {ref} [--depth {depth}] [--limit {limit}]"
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "get_callees",
+      "description": "What a method calls. For calls to an interface or abstract method, 'possibleImplementations' lists the project methods that may run instead. Library calls are hidden unless they are unresolved.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "ref": {"type": "string"},
+          "depth": {"type": "integer", "default": 1},
+          "limit": {"type": "integer", "default": 50}
+        },
+        "required": ["ref"]
+      }
+    },
+    "x-cli": "codegraph.py callees {ref} [--depth {depth}] [--limit {limit}]"
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "get_source",
+      "description": "The source code of one class, method or field, with line numbers. Prefer this to reading whole files.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "ref": {"type": "string"},
+          "context": {"type": "integer", "default": 0, "description": "Extra lines before and after"}
+        },
+        "required": ["ref"]
+      }
+    },
+    "x-cli": "codegraph.py source {ref} [--context {context}]"
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "get_node",
+      "description": "One symbol with all its relationships grouped by kind: CONTAINS, CALLS, READS, WRITES, EXTENDS, IMPLEMENTS, OVERRIDES, HAS_TYPE, USES_TYPE and ANNOTATED_BY (with annotation arguments, e.g. a @GetMapping path or @Size limits). Use it to see who reads or writes a field, or how a class is annotated.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "ref": {"type": "string"},
+          "limit": {"type": "integer", "default": 20, "description": "Max items listed per relationship kind"}
+        },
+        "required": ["ref"]
+      }
+    },
+    "x-cli": "codegraph.py node {ref} [--limit {limit}]"
+  }
+]
