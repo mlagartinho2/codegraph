@@ -1,0 +1,15 @@
+[
+  {"id": "findById-callers", "question": "Which methods call OwnerRepository.findById? Give the class and method for each.", "expect": [["OwnerController"], ["PetController"], ["showOwner"], ["findPet"], ["loadPetWithVisit"]]},
+
+  {"id": "getPet-impact", "question": "If I change the behaviour of Owner.getPet(Integer id), which methods are directly affected?", "expect": [["addVisit"], ["findPet"], ["updatePetDetails"], ["loadPetWithVisit"]]},
+
+  {"id": "owner-saves", "question": "Where in the code are owners saved to the database?", "expect": [["processCreationForm"], ["processUpdateOwnerForm"], ["processNewVisitForm"]]},
+
+  {"id": "new-visit-flow", "question": "What happens, step by step, when a new visit is submitted?", "expect": [["processNewVisitForm"], ["addVisit"], ["save"]]},
+
+  {"id": "owner-urls", "question": "Which URLs does OwnerController handle, and with which HTTP methods?", "expect": [["/owners/new"], ["/owners/find"], ["/owners/{ownerId}/edit"], ["GET"], ["POST"]]},
+
+  {"id": "pet-name-rules", "question": "What validation rules apply to a pet's name when a new pet is created?", "expect": [["30"], ["already exists", "duplicate"], ["required", "blank", "hastext", "empty"]]},
+
+  {"id": "telephone-format", "question": "What format must an owner's telephone number have?", "expect": [["10 digits", "ten digits", "\\d{10}", "d{10}", "exactly 10"]]}
+]
