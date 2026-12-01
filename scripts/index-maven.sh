@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # Index a Maven project (single or multi-module) into the code graph.
 #
-#   scripts/index-maven.sh <maven-project-dir> <repo-name> [db-file]
+#   scripts/index-maven.sh <maven-project-dir> <repo-name> [db-file [extractor options...]]
 #
 # Resolves the full classpath with Maven so library calls resolve exactly, extracts every
 # src/main/java plus target/generated-sources (run `mvn compile` first if you use MapStruct,
 # OpenAPI generators etc.), then loads the result. Set SKIP_MAVEN=1 to reuse the last classpath.
+# The classpath includes every scope, so a `provided` Lombok is found and run; extractor options such
+# as --lombok-jar PATH or --no-processors follow the db-file.
 set -euo pipefail
 
 if [ $# -lt 2 ]; then
-  echo "usage: $0 <maven-project-dir> <repo-name> [db-file]" >&2
+  echo "usage: $0 <maven-project-dir> <repo-name> [db-file [extractor options...]]" >&2
   exit 2
 fi
 
@@ -17,6 +19,7 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"
 PROJECT="$(cd "$1" && pwd)"
 NAME="$2"
 DB="${3:-$PWD/codegraph.db}"
+shift $(( $# < 3 ? $# : 3 ))  # what is left goes to the extractor
 OUT="$PWD/$NAME.jsonl"
 SPRING_OUT="$PWD/$NAME.spring.jsonl"
 CP_FILE="$PWD/$NAME.classpath.txt"
@@ -42,6 +45,6 @@ if [ ${#SRC_ARGS[@]} -eq 0 ]; then
 fi
 
 java "$HERE/extractor-java/GraphExtractor.java" --repo "$NAME" --root "$PROJECT" \
-  "${SRC_ARGS[@]}" --cp-file "$CP_FILE" --out "$OUT" --spring-out "$SPRING_OUT"
+  "${SRC_ARGS[@]}" --cp-file "$CP_FILE" --out "$OUT" --spring-out "$SPRING_OUT" "$@"
 python3 "$HERE/codegraph.py" --db "$DB" load "$OUT"
 python3 "$HERE/codegraph.py" --db "$DB" load "$SPRING_OUT"

@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.MessageDigest;
 import java.util.*;
+import java.util.jar.JarFile;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -23,6 +24,8 @@ import java.util.stream.Stream;
  *        --cp "$(cat classpath.txt)" --out graph.jsonl [--spring-out spring.jsonl]
  *
  * Without the project's classpath, calls into library code are recorded as heuristic edges.
+ * When a Lombok jar is on the classpath (or given with --lombok-jar), Lombok's annotation processor runs
+ * during analysis, so the members it generates become nodes; no other processor runs.
  */
 public class GraphExtractor {
 
@@ -35,6 +38,8 @@ public class GraphExtractor {
     String classpath = "";
     Path out = Path.of("graph.jsonl");
     Path springOut;
+    Path lombokJar;           // --lombok-jar: overrides detection on the classpath
+    boolean noProcessors;     // --no-processors: run no annotation processor, not even Lombok
 
     // ---------- javac ----------
     Trees trees;
@@ -51,6 +56,13 @@ public class GraphExtractor {
     int unresolvedCalls = 0;
     // files importing org.springframework.web.bind.annotation.* / org.springframework.stereotype.*, by package
     final Map<String, Integer> springImports = new TreeMap<>();
+    // ---------- Lombok ----------
+    static final String LOMBOK_PROCESSOR = "lombok.launch.AnnotationProcessorHider$AnnotationProcessor";
+    final Set<Tree> sourceTrees = Collections.newSetFromMap(new IdentityHashMap<>()); // classes and members as parsed
+    final Map<CompilationUnitTree, Map<Long, AnnotationTree>> annotationsAt = new IdentityHashMap<>(); // by start offset
+    boolean lombokRan;
+    int lombokImports;     // files importing lombok.*
+    final List<String> warnings = new ArrayList<>(); // for the java-javac meta record
 
     public static void main(String[] args) throws Exception {
         GraphExtractor x = new GraphExtractor();
@@ -68,11 +80,15 @@ public class GraphExtractor {
                 case "--cp-file" -> classpath = readQuietly(Path.of(a[++i])).trim();
                 case "--out" -> out = Path.of(a[++i]);
                 case "--spring-out" -> springOut = Path.of(a[++i]);
+                case "--lombok-jar" -> lombokJar = Path.of(a[++i]).toAbsolutePath().normalize();
+                case "--no-processors" -> noProcessors = true;
                 default -> die("Unknown argument: " + a[i]
                         + "\nUsage: --repo NAME --root DIR --src DIR [--src DIR ...] [--cp CP | --cp-file FILE] --out FILE"
-                        + " [--spring-out FILE]");
+                        + " [--spring-out FILE] [--lombok-jar JAR | --no-processors]");
             }
         }
+        if (lombokJar != null && noProcessors) die("--lombok-jar and --no-processors cannot be combined");
+        if (lombokJar != null && !Files.isRegularFile(lombokJar)) die("Lombok jar not found: " + lombokJar);
         if (srcRoots.isEmpty()) srcRoots.add(Path.of("src/main/java"));
     }
 
@@ -89,31 +105,75 @@ public class GraphExtractor {
 
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         if (compiler == null) die("No system Java compiler: run with a JDK, not a JRE");
-        DiagnosticCollector<JavaFileObject> diags = new DiagnosticCollector<>();
-        StandardJavaFileManager fm = compiler.getStandardFileManager(diags, null, StandardCharsets.UTF_8);
+        Path lombok = noProcessors ? null : lombokJar != null ? lombokJar : findLombok(classpath);
+        String lombokVersion = lombok == null ? null : lombokVersion(lombok);
+        DiagnosticCollector<JavaFileObject> diags = null;
+        Iterable<? extends CompilationUnitTree> units = null;
+        // with Lombok first; if its processor crashes (e.g. a Lombok too old for this JDK), again without it
+        for (boolean withLombok : lombok == null ? List.of(false) : List.of(true, false)) {
+            diags = new DiagnosticCollector<>();
+            StandardJavaFileManager fm = compiler.getStandardFileManager(diags, null, StandardCharsets.UTF_8);
+            List<String> opts = new ArrayList<>(List.of("-encoding", "UTF-8", "-Xmaxerrs", "1000000",
+                    // keep attributing symbols even when some types are missing from the classpath
+                    "-XDshould-stop.ifError=FLOW"));
+            String cp = classpath;
+            Path scratch = null;
+            if (withLombok) {
+                // only Lombok's processor; it rewrites the trees in memory. javac still wants output directories
+                // for processors, so give it a temporary one that is deleted below; analyze() writes no classes.
+                scratch = Files.createTempDirectory("codegraph-javac");
+                opts.addAll(List.of("-processorpath", lombok.toString(), "-processor", LOMBOK_PROCESSOR,
+                        "-d", Files.createDirectory(scratch.resolve("classes")).toString(),
+                        "-s", Files.createDirectory(scratch.resolve("sources")).toString()));
+                if (!onClasspath(lombok)) cp = cp.isBlank() ? lombok.toString() : cp + File.pathSeparator + lombok;
+            } else {
+                opts.add("-proc:none");
+            }
+            if (!cp.isBlank()) { opts.add("-cp"); opts.add(cp); }
 
-        List<String> opts = new ArrayList<>(List.of(
-                "-proc:none", "-encoding", "UTF-8", "-Xmaxerrs", "1000000",
-                // keep attributing symbols even when some types are missing from the classpath
-                "-XDshould-stop.ifError=FLOW"));
-        if (!classpath.isBlank()) { opts.add("-cp"); opts.add(classpath); }
-
-        JavacTask task = (JavacTask) compiler.getTask(null, fm, diags, opts, null,
-                fm.getJavaFileObjectsFromPaths(javaFiles));
-        Iterable<? extends CompilationUnitTree> units = task.parse();
-        try {
-            task.analyze();
-        } catch (Throwable t) {
-            System.err.println("warning: javac analysis stopped early: " + t);
+            JavacTask task = (JavacTask) compiler.getTask(null, fm, diags, opts, null,
+                    fm.getJavaFileObjectsFromPaths(javaFiles));
+            units = task.parse();
+            trees = Trees.instance(task);
+            sourceTrees.clear();
+            annotationsAt.clear();
+            for (CompilationUnitTree cu : units) recordSourceTrees(cu); // before Lombok adds members
+            try {
+                task.analyze();
+            } catch (Throwable t) {
+                if (withLombok) {
+                    warnings.add("Lombok " + lombokVersion + " (" + lombok + ") failed: " + t
+                            + "; indexed without it, so the members Lombok generates are missing");
+                    continue;
+                }
+                System.err.println("warning: javac analysis stopped early: " + t);
+            } finally {
+                deleteTree(scratch);
+            }
+            lombokRan = withLombok;
+            trees = Trees.instance(task);
+            elements = task.getElements();
+            types = task.getTypes();
+            break;
         }
-        trees = Trees.instance(task);
-        elements = task.getElements();
-        types = task.getTypes();
+        if (lombokRan) {
+            for (Diagnostic<? extends JavaFileObject> d : diags.getDiagnostics()) {
+                String msg = d.getMessage(null);  // a problem of the processor itself, not of a source file
+                if (d.getSource() == null && d.getKind() != Diagnostic.Kind.NOTE && msg.toLowerCase().contains("lombok"))
+                    warnings.add("Lombok: " + msg.lines().findFirst().orElse(msg));
+            }
+        }
 
         // Pass 1: IDs for declared methods and types of declared variables, so call sites in
         // other files get the same IDs even when parameter types are missing from the classpath.
         for (CompilationUnitTree cu : units) new Scanner(cu).prepass();
         for (CompilationUnitTree cu : units) countSpringImports(cu);
+        if (lombokImports > 0 && !lombokRan && lombok == null)
+            warnings.add(lombokImports + " file(s) import lombok.* but " + (noProcessors ? "--no-processors is set"
+                    : "no Lombok jar was found on the classpath") + ", so the getters, setters, builders, constructors"
+                    + " and log fields Lombok generates are missing and calls to them stay unresolved. "
+                    + (noProcessors ? "Drop --no-processors" : "Index with the project's full classpath"
+                    + " (scripts/index-maven.sh) or pass --lombok-jar PATH"));
         // Pass 2: nodes and edges.
         for (CompilationUnitTree cu : units) {
             new Scanner(cu).scan(cu, null);
@@ -131,7 +191,10 @@ public class GraphExtractor {
                     "extractor", "java-javac", "version", VERSION, "files", javaFiles.size(),
                     "classpathEntries", classpath.isBlank() ? 0 : classpath.split(File.pathSeparator).length,
                     "compilerErrors", errors, "compilerErrorKinds", errorKinds,
-                    "unresolvedCalls", unresolvedCalls));
+                    "unresolvedCalls", unresolvedCalls,
+                    "lombok", map("ran", lombokRan, "version", lombokVersion, "jar", lombok == null ? null : lombok.toString(),
+                            "imports", lombokImports, "generatedMembers", lombokRan ? generatedMembers() : null),
+                    "warnings", warnings));
             for (var f : files) write(w, f);
             for (var n : nodes.values()) write(w, n);
             for (var e : edges.values()) write(w, e);
@@ -140,6 +203,8 @@ public class GraphExtractor {
                 javaFiles.size(), nodes.size(), edges.size(), errors, unresolvedCalls, out);
         if (classpath.isBlank())
             System.err.println("note: no --cp given; library calls are recorded as heuristic edges");
+        if (lombokRan) System.err.printf("lombok %s: %d generated members%n", lombokVersion, generatedMembers());
+        for (String warning : warnings) System.err.println("warning: lombok: " + warning);
         if (springOut != null) writeSpring();
     }
 
@@ -301,9 +366,12 @@ public class GraphExtractor {
             "org.springframework.web.bind.annotation", REQUEST_MAPPING,
             "org.springframework.stereotype", CONTROLLER);
 
-    /** Counts, per package, the files that import from org.springframework.web.bind.annotation or .stereotype. */
+    /** Counts, per package, the files that import from org.springframework.web.bind.annotation or .stereotype,
+     *  and the files that import from lombok. */
     void countSpringImports(CompilationUnitTree cu) {
         Set<String> found = new TreeSet<>();
+        if (cu.getImports().stream().anyMatch(imp -> imp.getQualifiedIdentifier().toString().startsWith("lombok.")))
+            lombokImports++;
         for (ImportTree imp : cu.getImports()) {
             if (imp.isStatic()) continue;
             String q = imp.getQualifiedIdentifier().toString();
@@ -525,6 +593,8 @@ public class GraphExtractor {
         final Deque<String> typeStack = new ArrayDeque<>();
         final Map<String, String> imports = new HashMap<>(); // simple name -> fqn
         final String pkg;
+        final Deque<ClassTree> classTrees = new ArrayDeque<>();
+        int generatedDepth;  // > 0 inside a member Lombok generated: its trees have no source text of their own
 
         Scanner(CompilationUnitTree cu) {
             this.cu = cu;
@@ -543,6 +613,17 @@ public class GraphExtractor {
 
         void prepass() {
             new TreePathScanner<Void, Void>() {
+                @Override
+                public Void scan(Tree t, Void v) {
+                    boolean gen = startsGenerated(getCurrentPath(), t);
+                    if (gen) generatedDepth++;
+                    try {
+                        return super.scan(t, v);
+                    } finally {
+                        if (gen) generatedDepth--;
+                    }
+                }
+
                 @Override
                 public Void visitMethod(MethodTree m, Void v) {
                     Element el = trees.getElement(getCurrentPath());
@@ -581,6 +662,61 @@ public class GraphExtractor {
             if (!written.isEmpty() && !written.equals("var")) declaredVarTypes.put(el, guessFqn(written));
         }
 
+        /** Is t, a member of the class at parent, one Lombok added? (javac's default constructor is not.) */
+        boolean startsGenerated(TreePath parent, Tree t) {
+            if (!lombokRan || generatedDepth > 0 || t == null || parent == null || !(parent.getLeaf() instanceof ClassTree)
+                    || sourceTrees.contains(t)) return false;
+            Element el = trees.getElement(new TreePath(parent, t));
+            return el == null || elements.getOrigin(el) != Elements.Origin.MANDATED;
+        }
+
+        @Override
+        public Void scan(Tree t, Void v) {
+            boolean gen = startsGenerated(getCurrentPath(), t);
+            if (gen) generatedDepth++;
+            try {
+                return super.scan(t, v);
+            } finally {
+                if (gen) generatedDepth--;
+            }
+        }
+
+        /** The Lombok annotation that generated a member: the one at the member's position, else (e.g. @Data
+         *  getters, which point at their field) one on that field or on the class that could generate it. */
+        AnnotationTree generatingAnnotation(long start, String kind, String name) {
+            AnnotationTree exact = annotationsAt.get(cu).get(start);
+            if (exact != null) return exact;
+            ClassTree c = classTrees.stream().filter(sourceTrees::contains).findFirst().orElse(null);
+            if (c == null) return null;
+            List<AnnotationTree> cands = new ArrayList<>();
+            for (Tree m : c.getMembers()) {
+                if (sourceTrees.contains(m) && pos.getStartPosition(cu, m) <= start && start < pos.getEndPosition(cu, m)
+                        && (m instanceof VariableTree || m instanceof MethodTree)) {
+                    cands.addAll(m instanceof VariableTree vt ? vt.getModifiers().getAnnotations()
+                            : ((MethodTree) m).getModifiers().getAnnotations());
+                }
+            }
+            cands.addAll(c.getModifiers().getAnnotations());
+            cands.removeIf(a -> !LOMBOK_ANNOTATIONS.contains(simpleName(a)));
+            for (int step = 0; step < 3; step++) {
+                for (AnnotationTree a : cands) {
+                    String ann = simpleName(a);
+                    boolean ok = switch (step) {
+                        case 0 -> lombokHint(ann, kind, name);
+                        case 1 -> (ann.equals("Data") || ann.equals("Value")) && !kind.equals("Field");
+                        default -> !ann.contains("Builder") && (kind.equals("Method") || !ann.matches("Getter|Setter|With|Wither"));
+                    };
+                    if (ok) return a;
+                }
+            }
+            return null;
+        }
+
+        String simpleName(AnnotationTree a) {
+            String t = a.getAnnotationType().toString();
+            return t.substring(t.lastIndexOf('.') + 1);
+        }
+
         // ---------- declarations ----------
 
         @Override
@@ -611,9 +747,11 @@ public class GraphExtractor {
 
             typeStack.push(id);
             owners.push(id);
+            classTrees.push(node);
             try {
                 return super.visitClass(node, v);
             } finally {
+                classTrees.pop();
                 owners.pop();
                 typeStack.pop();
             }
@@ -914,8 +1052,27 @@ public class GraphExtractor {
 
         void node(String id, String kind, String name, String fqn, Tree t, Map<String, Object> props) {
             long start = pos.getStartPosition(cu, t), end = pos.getEndPosition(cu, t);
+            long first = line(start), last = line(end);
+            if (generatedDepth > 0) {
+                // no source of its own: point at the annotation that generates it
+                AnnotationTree a = generatingAnnotation(start, kind, name);
+                if (props == null) props = new LinkedHashMap<>();
+                props.put("generated", "lombok");
+                if (a != null) {
+                    first = line(pos.getStartPosition(cu, a));
+                    last = line(pos.getEndPosition(cu, a));
+                    generatedDepth--;  // the annotation is real source
+                    props.put("generatedBy", text(a));
+                    generatedDepth++;
+                } else {
+                    last = first;
+                }
+                if (first < 0 && !typeStack.isEmpty() && nodes.get(typeStack.peek()) != null) {
+                    first = last = (Long) nodes.get(typeStack.peek()).get("line");
+                }
+            }
             Map<String, Object> n = map("type", "node", "id", id, "kind", kind, "name", name, "fqn", fqn,
-                    "file", file, "line", line(start), "endLine", line(end), "framework", "java");
+                    "file", file, "line", first, "endLine", last, "framework", "java");
             if (props != null) {
                 props.values().removeIf(Objects::isNull);
                 n.put("props", props);
@@ -968,6 +1125,7 @@ public class GraphExtractor {
 
         String text(Tree t) {
             if (t == null) return "";
+            if (generatedDepth > 0) return t.toString().replaceAll("\\s+", " "); // positions borrowed from elsewhere
             long s = pos.getStartPosition(cu, t), e = pos.getEndPosition(cu, t);
             if (s < 0 || e < s || e > source.length()) return t.toString();
             return source.subSequence((int) s, (int) e).toString().replaceAll("\\s+", " ");
@@ -978,6 +1136,100 @@ public class GraphExtractor {
                     .collect(Collectors.joining(", "));
             String ret = m.getReturnType() == null ? "" : text(m.getReturnType()) + " ";
             return ret + m.getName() + "(" + params + ")";
+        }
+    }
+
+    // =====================================================================================
+    // Lombok
+    // =====================================================================================
+
+    /** The first classpath jar that holds Lombok's annotation processor (any scope Maven put there). */
+    static Path findLombok(String cp) {
+        for (String e : cp.split(File.pathSeparator)) {
+            if (e.isBlank() || !e.toLowerCase().contains("lombok") || !e.endsWith(".jar")) continue;
+            Path p = Path.of(e.trim()).toAbsolutePath().normalize();
+            if (!Files.isRegularFile(p)) continue;
+            try (JarFile j = new JarFile(p.toFile())) {
+                if (j.getEntry(LOMBOK_PROCESSOR.replace('.', '/') + ".class") != null) return p;
+            } catch (IOException ignored) {
+                // not a readable jar
+            }
+        }
+        return null;
+    }
+
+    boolean onClasspath(Path jar) {
+        for (String e : classpath.split(File.pathSeparator)) {
+            if (!e.isBlank() && Path.of(e.trim()).toAbsolutePath().normalize().equals(jar)) return true;
+        }
+        return false;
+    }
+
+    /** Lombok-Version from the jar's manifest, else the version in its file name. */
+    static String lombokVersion(Path jar) {
+        try (JarFile j = new JarFile(jar.toFile())) {
+            String v = j.getManifest() == null ? null : j.getManifest().getMainAttributes().getValue("Lombok-Version");
+            if (v != null) return v;
+        } catch (IOException ignored) {
+            // fall back to the name
+        }
+        var m = java.util.regex.Pattern.compile("lombok-(\\d[\\w.-]*)\\.jar").matcher(jar.getFileName().toString());
+        return m.matches() ? m.group(1) : "unknown";
+    }
+
+    /** Remembers the classes and members as written, so the ones Lombok adds can be told apart, and each
+     *  annotation by its start offset: Lombok gives what it generates the position of the annotation that asked. */
+    void recordSourceTrees(CompilationUnitTree cu) {
+        SourcePositions sp = trees.getSourcePositions();
+        Map<Long, AnnotationTree> at = new HashMap<>();
+        new TreeScanner<Void, Void>() {
+            @Override
+            public Void visitClass(ClassTree c, Void v) {
+                sourceTrees.add(c);
+                sourceTrees.addAll(c.getMembers());
+                return super.visitClass(c, v);
+            }
+
+            @Override
+            public Void visitAnnotation(AnnotationTree a, Void v) {
+                at.put(sp.getStartPosition(cu, a), a);
+                return super.visitAnnotation(a, v);
+            }
+        }.scan(cu, null);
+        annotationsAt.put(cu, at);
+    }
+
+    /** Lombok annotations that add members (not configuration ones such as @Accessors). */
+    static final Set<String> LOMBOK_ANNOTATIONS = Set.of("Getter", "Setter", "Data", "Value", "Builder", "SuperBuilder",
+            "ToString", "EqualsAndHashCode", "NoArgsConstructor", "RequiredArgsConstructor", "AllArgsConstructor", "With",
+            "Wither", "Delegate", "FieldNameConstants", "StandardException", "UtilityClass", "Slf4j", "XSlf4j", "Log",
+            "Log4j", "Log4j2", "CommonsLog", "JBossLog", "Flogger", "CustomLog");
+
+    /** Does the member's name or kind say this annotation made it (getX by @Getter, toString by @ToString...)? */
+    static boolean lombokHint(String ann, String kind, String name) {
+        return switch (ann) {
+            case "Getter" -> kind.equals("Method") && (name.startsWith("get") || name.startsWith("is"));
+            case "Setter" -> kind.equals("Method") && name.startsWith("set");
+            case "With", "Wither" -> kind.equals("Method") && name.startsWith("with");
+            case "ToString" -> name.equals("toString");
+            case "EqualsAndHashCode" -> name.equals("equals") || name.equals("hashCode") || name.equals("canEqual");
+            case "NoArgsConstructor", "RequiredArgsConstructor", "AllArgsConstructor" -> kind.equals("Constructor");
+            case "Slf4j", "XSlf4j", "Log", "Log4j", "Log4j2", "CommonsLog", "JBossLog", "Flogger", "CustomLog" ->
+                    kind.equals("Field");
+            default -> false;
+        };
+    }
+
+    long generatedMembers() {
+        return nodes.values().stream().filter(n -> n.get("props") instanceof Map<?, ?> p && p.containsKey("generated")).count();
+    }
+
+    static void deleteTree(Path dir) {
+        if (dir == null) return;
+        try (Stream<Path> w = Files.walk(dir)) {
+            w.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+        } catch (IOException e) {
+            System.err.println("warning: could not delete " + dir + ": " + e);
         }
     }
 

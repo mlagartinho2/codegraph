@@ -57,7 +57,7 @@
     "type": "function",
     "function": {
       "name": "get_source",
-      "description": "The source code of one class, method or field, with line numbers. Prefer this to reading whole files.",
+      "description": "The source code of one class, method or field, with line numbers. Prefer this to reading whole files. A member Lombok generates (node 'generated': 'lombok') has no body: you get the annotation that generates it and a 'note'.",
       "parameters": {
         "type": "object",
         "properties": {

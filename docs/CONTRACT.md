@@ -75,6 +75,31 @@ Future packs follow the same `<language-or-framework>:<kind>:<qualified name>` p
 Repeated edges with the same `from`, `to` and `kind` are merged: `props.count` and up to five
 `props.lines`.
 
+## Java extractor meta and Lombok
+
+The `java-javac` meta record has `files`, `classpathEntries`, `compilerErrors` (with `compilerErrorKinds`),
+`unresolvedCalls`, `lombok` and `warnings` (a list of strings, also printed on stderr as `warning: lombok: …`;
+`stats` lists them per run).
+
+`lombok` says whether Lombok ran: `{"ran": true, "version": "1.18.38", "jar": "…/lombok-1.18.38.jar",
+"imports": 4, "generatedMembers": 27}`, or `{"ran": false, "imports": N}`. `imports` counts the files that
+import `lombok.*`. Lombok runs when a jar holding its annotation processor is on the classpath (or is given
+with `--lombok-jar`; `--no-processors` turns it off); no other annotation processor runs, and nothing is
+written to disk. Lombok reads `lombok.config` files as in a normal build. A warning is recorded when sources
+import `lombok.*` but Lombok did not run (no jar, or `--no-processors`), and when Lombok fails, in which
+case the run is repeated without it.
+
+Members Lombok generates are ordinary nodes and edges with the same IDs a hand-written member would have
+(`java:method:com.acme.User#getName()`, `java:type:com.acme.Order.OrderBuilder`), plus:
+
+- `props.generated`: `"lombok"`;
+- `props.generatedBy`: the annotation's source text (`@Data`, `@Getter(AccessLevel.PROTECTED)`);
+- `file`, `line` and `endLine`: those of that annotation, since the member has no source of its own.
+  Edges recorded inside generated code keep the line Lombok gave that code: the annotation's, or for some
+  accessors the field's.
+
+javac's own implicit members (a default constructor, a record's canonical constructor) are not marked.
+
 ## Spring pack (extractor `spring`)
 
 Written by `GraphExtractor.java --spring-out FILE` from the same compiler run, so annotation values are

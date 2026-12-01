@@ -34,11 +34,22 @@ python3 codegraph.py callers 'LibClient#send' --repo my-service   # only calls m
 Run `mvn compile` first if the project generates sources (MapStruct, OpenAPI, JAXB), so
 `target/generated-sources` is indexed too.
 
+**Lombok** is handled during indexing: when a Lombok jar is on the classpath (any Maven scope,
+`provided` included), the extractor runs Lombok's annotation processor, and only that one, so the
+getters, setters, builders, constructors and log fields it generates become ordinary nodes and calls
+to them resolve. `lombok.config` files are honoured. Nothing is written to disk. Options after the
+database file go to the extractor: `--lombok-jar PATH` picks the jar, `--no-processors` turns Lombok off:
+
+```bash
+scripts/index-maven.sh ~/IdeaProjects/my-service my-service codegraph.db --lombok-jar ~/lombok.jar
+```
+
 Without Maven (or to index any Java source tree):
 
 ```bash
 java extractor-java/GraphExtractor.java --repo my-service --root ~/code/my-service \
-     --src src/main/java --cp-file classpath.txt --out my-service.jsonl --spring-out my-service.spring.jsonl
+     --src src/main/java --cp-file classpath.txt --out my-service.jsonl --spring-out my-service.spring.jsonl \
+     [--lombok-jar lombok.jar | --no-processors]
 python3 codegraph.py load my-service.jsonl
 python3 codegraph.py load my-service.spring.jsonl
 ```
@@ -81,6 +92,11 @@ Two behaviours worth knowing:
   indexed too. Every result names its `repo`. If two repos define the same class, `find-symbol` lists
   both, other commands add `definitions` and a warning, and `--repo` (on `find-symbol`, `callers`,
   `callees`, `source` and `node`) narrows the query to one repo.
+- **Lombok.** Generated members carry `"generated": "lombok"` in results and point at the annotation
+  that generates them (`@Data`, `@Getter`, `@Builder`...), file and line. `source` of a generated getter
+  shows that annotation with a `note` instead of a method body; `callees` and `node` show what the
+  generated code calls, reads and writes. If sources import `lombok.*` but no Lombok jar was found, the
+  extractor warns and `stats` shows the warning: calls to generated members are then unresolved.
 - **Ambiguous names.** If `Class#method` matches several overloads, the command returns the
   candidates with their ids instead of guessing. A bare class name that also matches the class's own
   constructors resolves to the class (`source Visit`).
@@ -99,6 +115,8 @@ Each case names a tool, its arguments and the node ids you expect; `"exact": tru
 unexpected results. See `bench/petclinic.json` and `tests/fixture/bench.json` for examples.
 
 `python3 -m unittest discover tests` indexes `tests/fixture` and scores `tests/fixture/bench.json` too.
+The Lombok tests (`tests/lombok`) need a Lombok jar: set `LOMBOK_JAR`, or they use the newest one in
+`~/.m2`, and skip when there is none.
 
 Current results: Spring PetClinic 17/17 (indexed with its Maven classpath: 0 compiler errors, 0 unresolved calls), fixture 6/6.
 
@@ -112,6 +130,9 @@ Current results: Spring PetClinic 17/17 (indexed with its Maven classpath: 0 com
   to their entities (`MANAGES`), but an
   `@Autowired` interface field is not yet linked to the bean that implements it.
 - **Lambdas and anonymous classes** are attributed to the enclosing method.
+- **Other annotation processors** (MapStruct, Immutables, AutoValue...) do not run during indexing;
+  index their output from `target/generated-sources` instead. Code Lombok inserts into hand-written
+  methods (`@NonNull` checks, `@SneakyThrows`, `@Cleanup`) is attributed to that method like its own code.
 - **Re-indexing** replaces everything one extractor wrote for a repo (other extractors' data, such as a
   framework pack's, is kept); the `files` table stores hashes so incremental
   indexing can be added later.
